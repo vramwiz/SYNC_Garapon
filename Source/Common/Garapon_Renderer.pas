@@ -23,7 +23,8 @@ type
     FOutput: TGaraponPixels;
     procedure BuildDrum;
     procedure BuildBase;
-    procedure DrawBall(const Ball: TGaraponBall; GradeCount: Integer; ClipToMouth: Boolean);
+    procedure DrawBall(const Ball: TGaraponBall; GradeCount: Integer;
+      ClipToMouth: Boolean; DrumAngle: Double = 0);
   public
     constructor Create;
     destructor Destroy; override;
@@ -37,8 +38,6 @@ implementation
 uses System.Math, System.Types, System.SysUtils;
 
 const
-  DRUM_X = 290;
-  DRUM_Y = 214;
   Y_OFFSET = 20;
   SPRITE_SIZE = 420;
   FACE_CENTER = SPRITE_SIZE div 2;
@@ -96,13 +95,15 @@ var
   Outer, Inner, Face: TOctagon;
   UnitX, UnitY, Shade: Double;
   I, Next: Integer;
-  Body, Trim, Grip, Brass: Cardinal;
+  Body, Trim, Grip, Brass, MetalLight, MetalShade: Cardinal;
   Center: TPointF;
 begin
   FFace.Clear;
   Body := FPalette[gpBody];
   Trim := FPalette[gpTrim];
   Grip := FPalette[gpHandle];
+  MetalLight := MixColor(Grip, $F6FAFF, 0.73);
+  MetalShade := MixColor(Grip, $162333, 0.76);
   Brass := MixColor(Trim, $D8AA5D, 0.45);
   for I := 0 to 7 do
   begin
@@ -146,7 +147,7 @@ begin
   FFace.Ellipse(Center.X + 2, Center.Y, 8.4, 9.7,
     Gradient($1A0F0B, Tint(Trim, -0.68)));
 
-  // 芯金・クランク・丸い木製グリップ。胴と一体で回転する。
+  // クランクの反射帯を明るくして木の胴から浮かせる。
   FFace.Ellipse(FACE_CENTER, FACE_CENTER, 31, 31, Solid(Tint(Body, -0.56)));
   FFace.Ellipse(FACE_CENTER, FACE_CENTER, 29, 29, Gradient(Tint(Brass, 0.53), Tint(Trim, -0.52)));
   FFace.Ellipse(FACE_CENTER, FACE_CENTER, 22, 22, Gradient(Tint(Trim, -0.32), Tint(Brass, 0.23)));
@@ -155,16 +156,19 @@ begin
     SinCos(I * Pi / 2 + Pi / 4, UnitY, UnitX);
     Bolt(FFace, D(UnitX * 25, UnitY * 25), Brass, 2.3);
   end;
-  FFace.Stroke(D(1, 3), D(79, -50), 11, Solid(Tint(Grip, -0.80)));
-  FFace.Stroke(D(0, 0), D(79, -53), 9.5, Gradient(Tint(Grip, 0.64), Tint(Grip, -0.48)));
-  FFace.Stroke(D(6, -5), D(74, -51), 1.4, Solid(Tint(Grip, 0.65)));
-  Bolt(FFace, D(0, 0), Brass, 5.6);
+  FFace.Stroke(D(1, 3), D(79, -50), 12, Solid(Tint(Body, -0.80)));
+  FFace.Stroke(D(0, 0), D(79, -53), 10, Solid(MetalShade));
+  FFace.Stroke(D(0, -1), D(79, -54), 8, Gradient(MetalLight, Grip));
+  FFace.Stroke(D(3, -5), D(76, -55), 2.7, Solid(MetalLight));
+  FFace.Stroke(D(7, 4), D(79, -44), 1.1, Solid(MixColor(Grip, MetalShade, 0.45)));
+  Bolt(FFace, D(0, 0), Grip, 5.6);
   Center := D(84, -56);
-  FFace.Ellipse(Center.X + 2, Center.Y + 3, 21, 21, Solid(Tint(Grip, -0.73)));
-  FFace.Ellipse(Center.X, Center.Y, 20, 20, Gradient(Tint(Grip, 0.56), Tint(Grip, -0.72)));
-  FFace.Ellipse(Center.X - 1, Center.Y - 1, 16, 16,
-    Gradient(Tint(Grip, 0.33), Tint(Grip, -0.31), True));
-  Bolt(FFace, Center, Brass, 3.2);
+  FFace.Ellipse(Center.X + 2, Center.Y + 3, 21, 21, Solid(Tint(Body, -0.75)));
+  FFace.Ellipse(Center.X, Center.Y, 21, 21, Gradient(MetalLight, MetalShade));
+  FFace.Ellipse(Center.X - 0.7, Center.Y - 0.7, 17, 17, Gradient(MetalShade, Grip));
+  FFace.Ellipse(Center.X - 1, Center.Y - 2, 14.5, 14.5, Gradient(MetalLight, Grip));
+  FFace.Ellipse(Center.X - 3, Center.Y - 9, 9, 3.2, Solid(MetalLight), 0.84);
+  Bolt(FFace, Center, Grip, 4.1);
 end;
 
 procedure TGaraponRenderer.BuildBase;
@@ -207,10 +211,12 @@ begin
   FTrayLip.Stroke(PointF(23, 19), PointF(258, 19), 0.85, Solid(Tint(Tray, -0.50)));
 end;
 
-procedure TGaraponRenderer.DrawBall(const Ball: TGaraponBall; GradeCount: Integer; ClipToMouth: Boolean);
+procedure TGaraponRenderer.DrawBall(const Ball: TGaraponBall; GradeCount: Integer;
+  ClipToMouth: Boolean; DrumAngle: Double);
 var
   X, Y: Integer;
   YCenter, U, V, Z, LengthSquared, Lighting, Gloss, Alpha, Band: Double;
+  Sine, Cosine, MouthX, MouthY, NormalX, NormalY: Double;
   Base, Color, Shadow: Cardinal;
 begin
   YCenter := Ball.Y + Y_OFFSET;
@@ -218,6 +224,16 @@ begin
   if Ball.Grade < GradeCount then Base := PRIZE_COLORS[Ball.Grade];
   Shadow := MixColor(Base, $12233C, 0.72);
   if Ball.Grade = 1 then Shadow := $633009;
+  if ClipToMouth then
+  begin
+    SinCos(DrumAngle, Sine, Cosine);
+    MouthX := EXIT_X + 1;
+    MouthY := EXIT_Y;
+    RotateDrumPoint(MouthX, MouthY, Sine, Cosine);
+    MouthY := MouthY + Y_OFFSET;
+    NormalX := 0.81 * Cosine - 0.58 * Sine;
+    NormalY := 0.81 * Sine + 0.58 * Cosine;
+  end;
   if Ball.Y > TRAY_BALL_Y - 15 then
     FFrame.Ellipse(Ball.X + 0.8, TRAY_BALL_Y + Y_OFFSET + BALL_RADIUS - 1.1,
       BALL_RADIUS * 1.03, 2.7, Solid($24160F), 0.13 + 0.22 * (Ball.Y - TRAY_BALL_Y + 15) / 15);
@@ -229,8 +245,8 @@ begin
       LengthSquared := U * U + V * V;
       Alpha := Min(1.0, (1 - Sqrt(LengthSquared)) * BALL_RADIUS + 0.5);
       if ClipToMouth then
-        Alpha := Min(Alpha, (X + 0.5 - EXIT_X - 1) * 0.81 +
-          (Y + 0.5 - EXIT_Y - Y_OFFSET) * 0.58 + 0.5);
+        Alpha := Min(Alpha, (X + 0.5 - MouthX) * NormalX +
+          (Y + 0.5 - MouthY) * NormalY + 0.5);
       if Alpha <= 0 then Continue;
       Z := Sqrt(Max(0.0, 1 - LengthSquared));
       Lighting := EnsureRange(-0.45 * U - 0.56 * V + 0.69 * Z, 0.0, 1.0);
@@ -253,6 +269,10 @@ end;
 
 function TGaraponRenderer.Render(const Palette: TGaraponPalette; const State: TGaraponFrame;
   GradeCount: Integer): PPIXEL_RGBA;
+const
+  CloseX = 585;
+  CloseY = 380;
+  CloseScale = 2.1;
 var
   I: Integer;
 begin
@@ -274,9 +294,13 @@ begin
     FFrame.Rotated(FFace, DRUM_X, DRUM_Y + Y_OFFSET, DRUM_REACH, State.Angle);
   end;
   for I := State.Count - 1 downto 0 do DrawBall(State.Tray[I], GradeCount, False);
-  if State.Flying then DrawBall(State.Incoming, GradeCount, State.AtMouth);
+  if State.Flying then DrawBall(State.Incoming, GradeCount, State.AtMouth, State.Angle);
   FFrame.Blit(FTrayLip, LIP_LEFT, LIP_TOP + Y_OFFSET);
-  FFrame.ExportPixels(FOutput);
+  if State.Focus = 0 then FFrame.ExportPixels(FOutput)
+  else
+    FFrame.ExportView(FOutput, GARAPON_WIDTH / 2 + (CloseX - GARAPON_WIDTH / 2) * State.Focus,
+      GARAPON_HEIGHT / 2 + (CloseY - GARAPON_HEIGHT / 2) * State.Focus,
+      1 - (1 - 1 / CloseScale) * State.Focus);
   Result := @FOutput[0];
 end;
 

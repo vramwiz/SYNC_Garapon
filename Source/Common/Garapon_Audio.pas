@@ -77,7 +77,7 @@ begin
   if (Age >= 0) and (Age < SETTLE_TIME) then
   begin
     Value := Value + 0.36 * Impact(Age, 745, 95) +
-      0.18 * Impact(Age - EJECT_END, 1280, 91) +
+      0.18 * Impact(Age - Timeline.MouthTime, 1280, 91) +
       0.54 * Impact(Age - LAND_TIME, 515, 57) +
       0.26 * Impact(Age - BOUNCE_TIME, 693, 82) +
       0.12 * Impact(Age - ROLL_TIME, 883, 97);

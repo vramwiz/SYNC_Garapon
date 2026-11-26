@@ -16,7 +16,6 @@ const
   DRUM_Y = 214;
   EXIT_X = 455.0;
   EXIT_Y = 307.0;
-  EJECT_END = 0.12;
   LAND_TIME = 0.41;
   BOUNCE_TIME = 0.55;
   ROLL_TIME = 0.61;
@@ -24,9 +23,13 @@ const
 
 type
   TGaraponTimeline = record
+  private
+    FRampIn, FRampOut, FTravelTime, FDepartureAngle: Double;
+    function AngleAt(Elapsed: Double): Double;
+  public
     Grades: TArray<Byte>;
     GradeCount, Turns: Integer;
-    StartWait, SpinTime, ReleaseTime, ReleaseLead, CycleTime: Double;
+    StartWait, SpinTime, ReleaseTime, ReleaseLead, MouthTime, CycleTime: Double;
     // 1回転と待ちの秒数から、1抽選内の回転・先行排出・終了時刻を設定する。
     procedure SetTiming(TurnSeconds, PauseSeconds: Double; TurnCount: Integer);
     // 有効な抽選番号と、排出を基準とした秒数。初回待ちと完了後は False。
@@ -104,25 +107,23 @@ begin
   SetLength(Result, Count);
 end;
 
-function SpinRamp(Duration: Double): Double; inline;
-begin
-  Result := Min(0.16, Duration * 0.17);
-end;
-
 procedure TGaraponTimeline.SetTiming(TurnSeconds, PauseSeconds: Double; TurnCount: Integer);
 const
-  MaxLead = 0.11;
-  MaxExitAngle = Pi / 12;
-var
-  Ramp: Double;
+  MaxLead = 0.25;
+  MaxMouthTime = 0.08;
+  MaxExitAngle = 26 * Pi / 180;
 begin
   Turns := TurnCount;
   SpinTime := TurnSeconds * Turns;
-  Ramp := SpinRamp(SpinTime);
-  // 減速区間で、排出口が停止位置の15度以内に入ってから玉を出す。
-  ReleaseLead := Min(Min(MaxLead, Ramp),
-    Sqrt(2 * Ramp * (SpinTime - Ramp) * MaxExitAngle / (2 * Pi * Turns)));
+  FRampIn := Min(0.16, SpinTime * 0.17);
+  FRampOut := Min(0.50, SpinTime * 0.33);
+  FTravelTime := SpinTime - (FRampIn + FRampOut) / 2;
+  // 排出口が受け皿へ向き、胴にまだ回転量が残る位置で玉を押し出す。
+  ReleaseLead := Min(Min(MaxLead, FRampOut),
+    Sqrt(2 * FRampOut * FTravelTime * MaxExitAngle / (2 * Pi * Turns)));
   ReleaseTime := SpinTime - ReleaseLead;
+  MouthTime := Min(MaxMouthTime, ReleaseLead * 0.5);
+  FDepartureAngle := AngleAt(ReleaseTime + MouthTime);
   CycleTime := ReleaseTime + SETTLE_TIME + PauseSeconds;
 end;
 
@@ -148,19 +149,18 @@ begin
   Result := True;
 end;
 
-function SpinAngle(Elapsed, Duration: Double; Turns: Integer): Double;
+function TGaraponTimeline.AngleAt(Elapsed: Double): Double;
 var
-  Ramp, Travel, T: Double;
+  Travel, T: Double;
 begin
-  T := EnsureRange(Elapsed, 0.0, Duration);
-  Ramp := SpinRamp(Duration);
-  if T < Ramp then
-    Travel := Sqr(T) / (2 * Ramp)
-  else if T > Duration - Ramp then
-    Travel := Duration - Ramp - Sqr(Duration - T) / (2 * Ramp)
+  T := EnsureRange(Elapsed, 0.0, SpinTime);
+  if T < FRampIn then
+    Travel := Sqr(T) / (2 * FRampIn)
+  else if T > SpinTime - FRampOut then
+    Travel := FTravelTime - Sqr(SpinTime - T) / (2 * FRampOut)
   else
-    Travel := T - Ramp / 2;
-  Result := Travel * (2 * Pi * Turns) / (Duration - Ramp);
+    Travel := T - FRampIn / 2;
+  Result := Travel * (2 * Pi * Turns) / FTravelTime;
 end;
 
 function Linear(A, B, U: Double): Double; inline;
@@ -189,7 +189,8 @@ var
   Approach, ReturnEnd, ReturnStart: Double;
 begin
   Approach := Min(0.30, Timeline.ReleaseTime);
-  Result := SmoothProgress((Age + Approach) / Approach);
+  // 早い段階の排出口を画面上端に収め、玉が離れたところで寄り切る。
+  Result := SmoothProgress((Age + Approach) / (Approach + Timeline.MouthTime));
   if DrawIndex = High(Timeline.Grades) then Exit;
   // 次の回転までに全景へ戻す。待ちが0秒なら玉が転がる終盤に戻り始める。
   ReturnEnd := Min(SETTLE_TIME + 0.55, Timeline.CycleTime - Timeline.ReleaseTime);
@@ -211,21 +212,30 @@ begin
     ArcCos(1 - 2 * (ContactX - ROLL_X) / (TRAY_BALL_X - ROLL_X)) / Pi);
 end;
 
-procedure MoveIncoming(var Ball: TGaraponBall; Age: Double);
+procedure PlaceAtOutlet(var Ball: TGaraponBall; Progress, Angle: Double);
+var
+  Sine, Cosine: Double;
+begin
+  Ball.X := Linear(EXIT_X - 5, EXIT_X + 21, Progress);
+  Ball.Y := Linear(EXIT_Y - 3, EXIT_Y + 11, Progress);
+  SinCos(Angle, Sine, Cosine);
+  RotateDrumPoint(Ball.X, Ball.Y, Sine, Cosine);
+end;
+
+procedure MoveIncoming(const Timeline: TGaraponTimeline; var Ball: TGaraponBall;
+  Age, Angle: Double);
 var
   T: Double;
 begin
-  if Age < EJECT_END then
-  begin
-    T := Age / EJECT_END;
-    Ball.X := Linear(EXIT_X - 5, EXIT_X + 14, T);
-    Ball.Y := Linear(EXIT_Y - 3, EXIT_Y + 7, T);
-  end
+  if Age < Timeline.MouthTime then
+    PlaceAtOutlet(Ball, Age / Timeline.MouthTime, Angle)
   else if Age < LAND_TIME then
   begin
-    T := (Age - EJECT_END) / (LAND_TIME - EJECT_END);
-    Ball.X := Linear(EXIT_X + 14, LAND_X, T);
-    Ball.Y := Linear(EXIT_Y + 7, TRAY_BALL_Y, T * (0.15 + 0.85 * T));
+    // 離れた位置と落下先を結び、その時々の胴の角度からは独立させる。
+    PlaceAtOutlet(Ball, 1, Timeline.FDepartureAngle);
+    T := (Age - Timeline.MouthTime) / (LAND_TIME - Timeline.MouthTime);
+    Ball.X := Linear(Ball.X, LAND_X, T);
+    Ball.Y := Linear(Ball.Y, TRAY_BALL_Y, T * (0.6 + 0.4 * T));
   end
   else if Age < BOUNCE_TIME then
   begin
@@ -251,25 +261,20 @@ function EvaluateFrame(const Timeline: TGaraponTimeline; Seconds: Double;
   FocusTray: Boolean): TGaraponFrame;
 var
   DrawIndex, Completed, I: Integer;
-  Age, Push, Compression, Sine, Cosine: Double;
+  Age, Push, Compression: Double;
 begin
   Result := Default(TGaraponFrame);
   if Timeline.Locate(Seconds, DrawIndex, Age) then
   begin
     if FocusTray then Result.Focus := TrayFocus(Timeline, DrawIndex, Age);
     if Age < Timeline.ReleaseLead - 1E-9 then
-      Result.Angle := SpinAngle(Age + Timeline.ReleaseTime, Timeline.SpinTime, Timeline.Turns);
+      Result.Angle := Timeline.AngleAt(Age + Timeline.ReleaseTime);
     if (Age >= 0) and (Age < SETTLE_TIME) then
     begin
       Result.Flying := True;
-      Result.AtMouth := Age < EJECT_END;
+      Result.AtMouth := Age < Timeline.MouthTime;
       Result.Incoming.Grade := Timeline.Grades[DrawIndex];
-      MoveIncoming(Result.Incoming, Age);
-      if Result.AtMouth and (Result.Angle <> 0) then
-      begin
-        SinCos(Result.Angle, Sine, Cosine);
-        RotateDrumPoint(Result.Incoming.X, Result.Incoming.Y, Sine, Cosine);
-      end;
+      MoveIncoming(Timeline, Result.Incoming, Age, Result.Angle);
     end
     else if Age >= SETTLE_TIME then Inc(DrawIndex);
   end

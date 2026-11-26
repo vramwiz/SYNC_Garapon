@@ -31,6 +31,8 @@ type
     procedure Rotated(Source: TGaraponSurface; CX, CY, Radius, Angle: Double);
     // 非乗算RGBAを呼出側所有の配列へ書き出す。
     procedure ExportPixels(var Pixels: TGaraponPixels);
+    // 中心とサンプル間隔（元画像の画素単位）で表示範囲を拡大し、同寸の画像を書き出す。
+    procedure ExportView(var Pixels: TGaraponPixels; CenterX, CenterY, Step: Double);
   end;
 
 function Solid(Color: Cardinal): TPaint; inline;
@@ -261,7 +263,7 @@ end;
 function Sample(const P00, P10, P01, P11: TPIXEL_RGBA; FX, FY: Integer): TPIXEL_RGBA; inline;
 begin
   Result.A := Between(Between(P00.A, P10.A, FX), Between(P01.A, P11.A, FX), FY);
-  if Result.A = 0 then Exit;
+  if Result.A = 0 then Exit(Default(TPIXEL_RGBA));
   Result.R := Between(Between(P00.R, P10.R, FX), Between(P01.R, P11.R, FX), FY);
   Result.G := Between(Between(P00.G, P10.G, FX), Between(P01.G, P11.G, FX), FY);
   Result.B := Between(Between(P00.B, P10.B, FX), Between(P01.B, P11.B, FX), FY);
@@ -305,19 +307,63 @@ begin
   end;
 end;
 
+procedure ToStraightAlpha(var Pixel: TPIXEL_RGBA); inline;
+var
+  A: Integer;
+begin
+  A := Pixel.A;
+  if (A = 0) or (A = 255) then Exit;
+  Pixel.R := (Pixel.R * 255 + A div 2) div A;
+  Pixel.G := (Pixel.G * 255 + A div 2) div A;
+  Pixel.B := (Pixel.B * 255 + A div 2) div A;
+end;
+
 procedure TGaraponSurface.ExportPixels(var Pixels: TGaraponPixels);
 var
-  I, A: Integer;
+  I: Integer;
 begin
   SetLength(Pixels, Length(FPixels));
   Move(FPixels[0], Pixels[0], Length(FPixels) * SizeOf(TPIXEL_RGBA));
-  for I := 0 to High(Pixels) do
+  for I := 0 to High(Pixels) do ToStraightAlpha(Pixels[I]);
+end;
+
+procedure TGaraponSurface.ExportView(var Pixels: TGaraponPixels; CenterX, CenterY, Step: Double);
+type
+  TSampleAxis = record Index, Weight: Integer end;
+var
+  Columns: TArray<TSampleAxis>;
+  Row: TSampleAxis;
+  X, Y, Src, Dst, RowOffset: Integer;
+  Left, Top: Double;
+  Pixel: TPIXEL_RGBA;
+
+  function AxisSample(Coordinate: Double; Size: Integer): TSampleAxis;
   begin
-    A := Pixels[I].A;
-    if (A = 0) or (A = 255) then Continue;
-    Pixels[I].R := (Pixels[I].R * 255 + A div 2) div A;
-    Pixels[I].G := (Pixels[I].G * 255 + A div 2) div A;
-    Pixels[I].B := (Pixels[I].B * 255 + A div 2) div A;
+    Coordinate := EnsureRange(Coordinate, 0.0, Double(Size - 1));
+    Result.Index := Min(Trunc(Coordinate), Size - 2);
+    Result.Weight := Round((Coordinate - Result.Index) * 256);
+  end;
+
+begin
+  SetLength(Pixels, Length(FPixels));
+  SetLength(Columns, FWidth);
+  Left := CenterX - (FWidth - 1) * Step * 0.5 - 0.5;
+  Top := CenterY - (FHeight - 1) * Step * 0.5 - 0.5;
+  for X := 0 to FWidth - 1 do Columns[X] := AxisSample(Left + X * Step, FWidth);
+  Dst := 0;
+  for Y := 0 to FHeight - 1 do
+  begin
+    Row := AxisSample(Top + Y * Step, FHeight);
+    RowOffset := Row.Index * FWidth;
+    for X := 0 to FWidth - 1 do
+    begin
+      Src := RowOffset + Columns[X].Index;
+      Pixel := Sample(FPixels[Src], FPixels[Src + 1],
+        FPixels[Src + FWidth], FPixels[Src + FWidth + 1], Columns[X].Weight, Row.Weight);
+      ToStraightAlpha(Pixel);
+      Pixels[Dst] := Pixel;
+      Inc(Dst);
+    end;
   end;
 end;
 

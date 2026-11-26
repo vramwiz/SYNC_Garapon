@@ -130,15 +130,15 @@ procedure TestTimeline;
 var
   Timeline: TGaraponTimeline;
   State, FinalState: TGaraponFrame;
-  I, J, DrawIndex: Integer;
-  Age, Time, PreviousAngle: Double;
+  I, J, DrawIndex, DetachedFrames: Integer;
+  Age, Time, PreviousAngle, FirstRelease, NextSpin, Sine, Cosine, MouthX, MouthY: Double;
 begin
   Timeline.GradeCount := 10;
   Timeline.Grades := ParseGrades('1,2,3,4,5,6,7,8,9,10,2,3', 10);
   Timeline.StartWait := 1;
-  Timeline.Turns := 3;
-  Timeline.SpinTime := 3;
-  Timeline.CycleTime := 3 + SETTLE_TIME;
+  Timeline.SetTiming(1, 0, 3);
+  FirstRelease := Timeline.StartWait + Timeline.ReleaseTime;
+  NextSpin := Timeline.StartWait + Timeline.CycleTime;
   PreviousAngle := -1;
   for I := 0 to 299 do
   begin
@@ -147,14 +147,45 @@ begin
     PreviousAngle := State.Angle;
   end;
   Check(Abs(PreviousAngle - 6 * Pi) < 0.01, 'Spin did not complete three revolutions');
+  Check(Abs(FirstRelease - 3.75) < 1E-8, 'Unexpected default release timing');
+  Check(not EvaluateFrame(Timeline, FirstRelease - 0.001).Flying, 'Ball appeared before release');
+  State := EvaluateFrame(Timeline, FirstRelease + 0.06);
+  Check(State.Flying and State.AtMouth and (State.Angle > 0), 'Ball did not release before the drum stopped');
+  SinCos(-State.Angle, Sine, Cosine);
+  RotateDrumPoint(State.Incoming.X, State.Incoming.Y, Sine, Cosine);
+  Check((State.Incoming.X > EXIT_X) and (Abs(State.Incoming.Y - EXIT_Y) < 10),
+    'Ball did not pass through the rotating outlet');
+  DetachedFrames := 0;
+  for I := 112 to 119 do
+  begin
+    State := EvaluateFrame(Timeline, I / 30);
+    if not (State.Flying and not State.AtMouth and (State.Angle > 0) and
+      (State.Angle < 6 * Pi - Pi / 120)) then Continue;
+    SinCos(State.Angle, Sine, Cosine);
+    MouthX := EXIT_X + 1;
+    MouthY := EXIT_Y;
+    RotateDrumPoint(MouthX, MouthY, Sine, Cosine);
+    Check(Hypot(State.Incoming.X - MouthX, State.Incoming.Y - MouthY) > BALL_RADIUS + 13,
+      'Airborne ball still intersects the outlet');
+    Inc(DetachedFrames);
+  end;
+  Check(DetachedFrames >= 4, 'Too few 30 fps frames show a separated ball and visible rotation');
   State := EvaluateFrame(Timeline, 4);
-  Check(State.Flying and State.AtMouth and (State.Angle = 0), 'Ball does not release at rest');
-  Check(Timeline.Locate(1 + Timeline.CycleTime, DrawIndex, Age) and (DrawIndex = 1) and
-    (Abs(Age + Timeline.SpinTime) < 1E-8), 'Start wait was repeated');
+  Check(State.Flying and not State.AtMouth and (State.Angle = 0),
+    'Drum did not stop with the detached ball in flight');
+  Check(Timeline.Locate(NextSpin, DrawIndex, Age) and (DrawIndex = 1) and
+    (Abs(Age + Timeline.ReleaseTime) < 1E-8), 'Start wait was repeated');
+  State := EvaluateFrame(Timeline, FirstRelease - 0.15, True);
+  Check((State.Focus > 0) and (State.Focus < 1), 'Close-up did not ease in');
+  Check(EvaluateFrame(Timeline, FirstRelease, True).Focus > 0.8, 'Release was not shown close up');
+  Check(EvaluateFrame(Timeline, FirstRelease + 0.09, True).Focus = 1, 'Flight was not shown close up');
+  Check(EvaluateFrame(Timeline, FirstRelease + LAND_TIME, True).Focus = 1, 'Close-up ended before landing');
+  Check(EvaluateFrame(Timeline, NextSpin - 0.001, True).Focus < 0.01, 'Close-up did not ease out with zero delay');
+  Check(EvaluateFrame(Timeline, NextSpin, True).Focus = 0, 'Next draw did not start wide');
   for I := 0 to 940 do
   begin
     Time := I / 1000;
-    State := EvaluateFrame(Timeline, 4 + 10 * Timeline.CycleTime + Time);
+    State := EvaluateFrame(Timeline, FirstRelease + 10 * Timeline.CycleTime + Time);
     if Time < LAND_TIME - 0.00001 then Check(State.Count = 10, 'Tray lost a ball before contact')
     else if Time > LAND_TIME + 0.00001 then
     begin
@@ -168,7 +199,7 @@ begin
   end;
   for I := 0 to MAX_TRAY_BALLS - 2 do
   begin
-    Time := 4 + 10 * Timeline.CycleTime + ContactTime(I);
+    Time := FirstRelease + 10 * Timeline.CycleTime + ContactTime(I);
     State := EvaluateFrame(Timeline, Time - 0.001);
     Check(State.Tray[I].X = TRAY_BALL_X + I * BALL_PITCH, 'Ball moved before contact');
     State := EvaluateFrame(Timeline, Time + 0.001);
@@ -177,22 +208,36 @@ begin
   FinalState := EvaluateFrame(Timeline, 1000);
   Check((FinalState.Count = 10) and (FinalState.Tray[0].Grade = 3) and
     (FinalState.Tray[9].Grade = 3) and (FinalState.Tray[8].Grade = 4), 'FIFO order is incorrect');
+  Check(EvaluateFrame(Timeline, 1000, True).Focus = 1, 'Final result did not stay close');
   Check(not EvaluateFrame(Timeline, Infinity).Flying, 'Non-finite time released a ball');
-  Writeln('Timeline: clockwise revolutions, phase timing, collisions and FIFO capacity OK.');
+  Timeline.SetTiming(0.01, 0, 1);
+  State := EvaluateFrame(Timeline, Timeline.StartWait + Timeline.ReleaseTime, True);
+  Check(State.Flying and (State.Angle >= 2 * Pi - 26 * Pi / 180 - 1E-8) and (State.Angle < 2 * Pi),
+    'Fast release did not align with the tray');
+  State := EvaluateFrame(Timeline, Timeline.StartWait + Timeline.ReleaseTime +
+    (Timeline.MouthTime + Timeline.ReleaseLead) / 2);
+  Check(State.Flying and not State.AtMouth and (State.Angle > 0), 'Fast release stayed attached until stop');
+  Timeline.Grades := nil;
+  Check(EvaluateFrame(Timeline, 1000, True).Focus = 0, 'Empty results changed composition');
+  Writeln('Timeline: early release, close-up, collisions and FIFO capacity OK.');
 end;
 
 procedure TestPlugin(const OutputDirectory: string);
 const
   DefaultResults = '5,5,3,5,1,2';
   TestResults = '1,2,3,4,5,6,7,8,9,10,2,3';
+  FirstRelease = 3.75;
+  SecondRelease = 9.44;
 var
   ResultsItem: PFILTER_ITEM_STRING;
   GradeCount, Volume: PFILTER_ITEM_TRACK;
-  Body: PFILTER_ITEM_COLOR;
+  Body, Handle: PFILTER_ITEM_COLOR;
+  Effect: PFILTER_ITEM_SELECT;
   Start, Turning, Falling, FinalFrame, Mixed, Clean: TPixels;
+  CloseMouth, CloseFalling, CloseFinal, AirborneWide, StoppedWide: TPixels;
   A, B, C, Muted: TSamples;
   ColorBefore: Byte;
-  I, ContactSample, SecondRelease: Integer;
+  I, ContactSample, FirstSample, SecondSample: Integer;
   Hash: THashSHA2;
   Clock: TStopwatch;
 begin
@@ -203,6 +248,8 @@ begin
   GradeCount := Item('等級数', 'track');
   Volume := Item('音量', 'track');
   Body := Item('抽選器本体', 'color');
+  Handle := Item('ハンドル', 'color');
+  Effect := Item('演出', 'select');
   Check((ResultsItem^.Value = DefaultResults) and (GradeCount^.Value = 5) and (Volume^.Value = 40),
     'Incorrect default settings');
   Check((GradeCount^.S = 5) and (GradeCount^.E = 10) and (Volume^.Step = 0.01), 'Invalid setting bounds');
@@ -210,14 +257,21 @@ begin
   Check(PFILTER_ITEM_TRACK(Item('1回転の時間', 'track'))^.Step = 0.01, 'Wrong revolution step');
   Check(PFILTER_ITEM_TRACK(Item('回転数', 'track'))^.Value = 3, 'Wrong initial turns');
   Check(PFILTER_ITEM_TRACK(Item('排出後待ち時間', 'track'))^.Value = 2, 'Wrong initial post-draw wait');
+  Check((Effect^.Value = 0) and (Effect^.List^.Name = 'なし'), 'Close-up is enabled by default');
+  Check(Handle^.B > Handle^.R, 'Handle does not default to a cool metal color');
 
   Start := Render(0);
   Turning := Render(2.5);
-  Falling := Render(4.28);
+  Falling := Render(FirstRelease + 0.27);
+  AirborneWide := Render(3.85);
+  StoppedWide := Render(4.00);
   FinalFrame := Render(80);
+  Check((AirborneWide[304 * W + 494].A = 255) and (StoppedWide[304 * W + 494].A = 0),
+    'Rendered ball was not visible outside the outlet before the drum stopped');
   Check(Start[0].A = 0, 'Background is not transparent');
   Check(SameFrame(Start, Render(0.99)) and not SameFrame(Start, Turning), 'Start waiting or rotation failed');
-  Check(SameFrame(Turning, Render(2.5)) and SameFrame(Falling, Render(4.28)), 'Reverse seeking changed image');
+  Check(SameFrame(Turning, Render(2.5)) and SameFrame(Falling, Render(FirstRelease + 0.27)),
+    'Reverse seeking changed image');
   Check(SameFrame(FinalFrame, Render(4000)), 'Final frame is not held');
   Check(not SameFrame(FinalFrame, Start), 'Balls are missing from final tray');
   ResultsItem^.Value := ' , 5,, invalid, 02，0,10,999999999999999999999999, 3 ';
@@ -239,6 +293,16 @@ begin
   Check(not SameFrame(Clean, Render(80)), 'Changing a paint color did not invalidate the cache');
   Body^.G := ColorBefore;
   Check(SameFrame(Clean, Render(80)), 'Restoring colors did not restore the picture');
+  Effect^.Value := 1;
+  CloseMouth := Render(FirstRelease + 0.05);
+  CloseFalling := Render(3.85);
+  CloseFinal := Render(80);
+  Check(not SameFrame(CloseFalling, Falling) and not SameFrame(Clean, CloseFinal), 'Close-up did not reframe image');
+  Check(SameFrame(Start, Render(0.99)) and SameFrame(CloseMouth, Render(FirstRelease + 0.05)),
+    'Changing frames disturbed framing or early release');
+  Check(SameFrame(CloseFinal, Render(4000)), 'Final close-up is not held');
+  Effect^.Value := 0;
+  Check(SameFrame(Clean, Render(80)), 'Turning the effect off did not restore wide framing');
   if OutputDirectory <> '' then
   begin
     ForceDirectories(OutputDirectory);
@@ -247,6 +311,11 @@ begin
     SavePNG(Falling, IncludeTrailingPathDelimiter(OutputDirectory) + '03_falling.png');
     SavePNG(FinalFrame, IncludeTrailingPathDelimiter(OutputDirectory) + '04_finished.png');
     SavePNG(Clean, IncludeTrailingPathDelimiter(OutputDirectory) + '05_all_colors.png');
+    SavePNG(CloseMouth, IncludeTrailingPathDelimiter(OutputDirectory) + '06_close_release.png');
+    SavePNG(CloseFalling, IncludeTrailingPathDelimiter(OutputDirectory) + '07_close_falling.png');
+    SavePNG(CloseFinal, IncludeTrailingPathDelimiter(OutputDirectory) + '08_close_finished.png');
+    SavePNG(AirborneWide, IncludeTrailingPathDelimiter(OutputDirectory) + '09_before_stop.png');
+    SavePNG(StoppedWide, IncludeTrailingPathDelimiter(OutputDirectory) + '10_after_stop.png');
   end;
   GradeCount^.Value := 5;
   ResultsItem^.Value := DefaultResults;
@@ -254,27 +323,30 @@ begin
 
   A := Sound(0, Scene.SampleRate * 12);
   Check((Peak(A, 0.0, 0.99) = 0) and (Peak(A, 1.2, 3.8) > 0.015), 'Rattle activity is misplaced');
-  Check((Peak(A, 4.0, 4.14) > 0.03) and (Peak(A, 4.41, 4.48) > 0.06), 'Eject or impact missing');
-  Check(Peak(A, 5.0, 6.90) = 0, 'Post-draw waiting is not silent');
+  Check((Peak(A, FirstRelease, FirstRelease + 0.07) > 0.03) and
+    (Peak(A, FirstRelease + LAND_TIME, FirstRelease + LAND_TIME + 0.07) > 0.06), 'Early eject or impact missing');
+  Check(Peak(A, FirstRelease + SETTLE_TIME + 0.03, FirstRelease + SETTLE_TIME + 1.97) = 0,
+    'Post-draw waiting is not silent');
   ContactSample := Round(ContactTime(0) * Scene.SampleRate);
-  SecondRelease := Round(9.94 * Scene.SampleRate);
-  for I := 0 to ContactSample - 1 do
-    Check(Abs(A[4 * Scene.SampleRate + I] - A[SecondRelease + I]) < 0.000001,
+  FirstSample := Round(FirstRelease * Scene.SampleRate);
+  SecondSample := Round(SecondRelease * Scene.SampleRate);
+  for I := Round(0.25 * Scene.SampleRate) to ContactSample - 1 do
+    Check(Abs(A[FirstSample + I] - A[SecondSample + I]) < 0.000001,
       'Previous ball affected the sound before contact');
-  Check(not CompareMem(@A[4 * Scene.SampleRate + ContactSample], @A[SecondRelease + ContactSample],
+  Check(not CompareMem(@A[FirstSample + ContactSample], @A[SecondSample + ContactSample],
     1000 * SizeOf(Single)), 'Contact with a previous ball did not produce sound');
   Hash := THashSHA2.Create;
   Hash.Update(A[0], Length(A) * SizeOf(Single));
   Writeln('Default waveform SHA-256: ', Hash.HashAsString);
-  B := Sound(Scene.SampleRate * 4, 30000);
-  Check(CompareMem(@A[Scene.SampleRate * 4], @B[0], Length(B) * SizeOf(Single)),
+  B := Sound(FirstSample, 30000);
+  Check(CompareMem(@A[FirstSample], @B[0], Length(B) * SizeOf(Single)),
     'PCM changed after seeking to a different block boundary');
   Volume^.Value := 100;
-  C := Sound(Scene.SampleRate * 4, Length(B));
+  C := Sound(FirstSample, Length(B));
   for I := 0 to High(B) do
     Check(Abs(B[I] - 0.4 * C[I]) < 0.000001, 'Volume is not linear');
   Volume^.Value := 0;
-  Muted := Sound(Scene.SampleRate * 4, Length(B));
+  Muted := Sound(FirstSample, Length(B));
   for I := 0 to High(Muted) do Check(Muted[I] = 0, 'Mute did not produce silence');
   Writeln('AUF2 audio callbacks: channel data, timing, block independence, volume and mute OK.');
   Clock := TStopwatch.StartNew;
@@ -285,6 +357,16 @@ begin
   end;
   Clock.Stop;
   Writeln(Format('CPU frame probe (120 spinning frames incl. image copy): %.2f ms/frame',
+    [Clock.Elapsed.TotalMilliseconds / 120]));
+  Effect^.Value := 1;
+  Clock := TStopwatch.StartNew;
+  for I := 0 to 119 do
+  begin
+    Obj.Time := FirstRelease - 0.30 + I / 120;
+    Check(Table^.Func_Proc_Video(@Video) = 1, 'Close-up benchmark frame failed');
+  end;
+  Clock.Stop;
+  Writeln(Format('CPU frame probe (120 zoom and release frames incl. image copy): %.2f ms/frame',
     [Clock.Elapsed.TotalMilliseconds / 120]));
 end;
 

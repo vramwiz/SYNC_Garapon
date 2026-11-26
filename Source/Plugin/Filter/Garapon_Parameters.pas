@@ -14,6 +14,7 @@ procedure RegisterGaraponParameters;
 function ReadTimeline: TGaraponTimeline;
 function ReadPalette: TGaraponPalette;
 function ReadVolume: Double;
+function ReadFocusTray: Boolean;
 
 implementation
 
@@ -37,10 +38,18 @@ const
   );
   ColorNames: array[TGaraponPart] of PWideChar =
     ('抽選器本体', '本体の縁・装飾', '台座', 'ハンドル', '受け皿');
-  DefaultPalette: TGaraponPalette = ($BC7D47, $9A602F, $845133, $AA6B39, $925933);
+  DefaultPalette: TGaraponPalette = ($BC7D47, $9A602F, $845133, $AABBC9, $925933);
+  EFFECT_NONE = 0;
+  EFFECT_CLOSE_UP = 1;
+  EffectOptions: array[0..2] of TFILTER_ITEM_SELECT_ITEM = (
+    (Name: 'なし'; Value: EFFECT_NONE),
+    (Name: '玉と受け皿にズーム'; Value: EFFECT_CLOSE_UP),
+    (Name: nil; Value: 0)
+  );
 
 var
   ResultsItem: TFILTER_ITEM_STRING;
+  EffectItem: TFILTER_ITEM_SELECT;
   Tracks: array[TTrackId] of TFILTER_ITEM_TRACK;
   Colors: array[TGaraponPart] of TFILTER_ITEM_COLOR;
   TimeGroup, SoundGroup, ColorGroup: TFILTER_ITEM_GROUP;
@@ -57,6 +66,7 @@ var
 begin
   AddString(ResultsItem, '抽選結果', '5,5,3,5,1,2');
   RegisterTrack(tiGrades);
+  AddSelect(EffectItem, '演出', EFFECT_NONE, @EffectOptions[0]);
   AddGroup(TimeGroup, '時間設定', 1);
   RegisterTrack(tiStart);
   RegisterTrack(tiTurnTime);
@@ -86,9 +96,7 @@ begin
   Result.GradeCount := Round(ReadTrack(tiGrades));
   Result.Grades := ParseGrades(ResultsItem.Value, Result.GradeCount);
   Result.StartWait := ReadTrack(tiStart);
-  Result.Turns := Round(ReadTrack(tiTurns));
-  Result.SpinTime := ReadTrack(tiTurnTime) * Result.Turns;
-  Result.CycleTime := Result.SpinTime + SETTLE_TIME + ReadTrack(tiPause);
+  Result.SetTiming(ReadTrack(tiTurnTime), ReadTrack(tiPause), Round(ReadTrack(tiTurns)));
 end;
 
 function ReadPalette: TGaraponPalette;
@@ -102,6 +110,11 @@ end;
 function ReadVolume: Double;
 begin
   Result := ReadTrack(tiVolume) / 100;
+end;
+
+function ReadFocusTray: Boolean;
+begin
+  Result := EffectItem.Value = EFFECT_CLOSE_UP;
 end;
 
 end.

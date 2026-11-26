@@ -57,7 +57,7 @@ var
 begin
   Timeline := ReadTimeline;
   Palette := ReadPalette;
-  State := EvaluateFrame(Timeline, Video^.Object_^.Time);
+  State := EvaluateFrame(Timeline, Video^.Object_^.Time, ReadFocusTray);
   FLock.Acquire;
   try
     Pixels := FRenderer.Render(Palette, State, Timeline.GradeCount);
