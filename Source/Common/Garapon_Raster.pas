@@ -1,0 +1,324 @@
+﻿unit Garapon_Raster;
+
+// Copyright (c) 2026 VRAMの魔術師
+// SPDX-License-Identifier: GPL-3.0-only
+// 手続き描画用のRGBAサーフェス。合成中はアルファ乗算済み、SDK出力時は非乗算。
+
+interface
+
+uses System.Types, AviUtl2FilterTypes;
+
+type
+  TGaraponPixels = TArray<TPIXEL_RGBA>;
+  TPaint = record
+    Top, Bottom: Cardinal;
+    Grain: Boolean;
+  end;
+  TGaraponSurface = class
+  private
+    FWidth, FHeight: Integer;
+    FPixels: TGaraponPixels;
+    procedure Put(X, Y: Integer; const Pixel: TPIXEL_RGBA); inline;
+  public
+    constructor Create(Width, Height: Integer);
+    procedure CopyFrom(Source: TGaraponSurface);
+    procedure Clear;
+    procedure Blend(X, Y: Integer; Color: Cardinal; Alpha: Double); inline;
+    procedure Polygon(const Points: array of TPointF; const Paint: TPaint);
+    procedure Ellipse(CX, CY, RX, RY: Double; const Paint: TPaint; Opacity: Double = 1);
+    procedure Stroke(const A, B: TPointF; Radius: Double; const Paint: TPaint);
+    procedure Blit(Source: TGaraponSurface; Left, Top: Integer);
+    procedure Rotated(Source: TGaraponSurface; CX, CY, Radius, Angle: Double);
+    // 非乗算RGBAを呼出側所有の配列へ書き出す。
+    procedure ExportPixels(var Pixels: TGaraponPixels);
+  end;
+
+function Solid(Color: Cardinal): TPaint; inline;
+function Gradient(Top, Bottom: Cardinal; Grain: Boolean = False): TPaint; inline;
+function MixColor(A, B: Cardinal; U: Double): Cardinal; inline;
+function Tint(Color: Cardinal; Amount: Double): Cardinal; inline;
+
+implementation
+
+uses System.Math;
+
+function Solid(Color: Cardinal): TPaint;
+begin
+  Result := Gradient(Color, Color);
+end;
+
+function Gradient(Top, Bottom: Cardinal; Grain: Boolean): TPaint;
+begin
+  Result.Top := Top;
+  Result.Bottom := Bottom;
+  Result.Grain := Grain;
+end;
+
+function Between(A, B, Weight: Integer): Integer; inline;
+begin
+  Result := (A * (256 - Weight) + B * Weight + 128) shr 8;
+end;
+
+function MixColor(A, B: Cardinal; U: Double): Cardinal;
+var
+  W: Integer;
+begin
+  W := Round(EnsureRange(U, 0.0, 1.0) * 256);
+  Result := Cardinal(Between(A shr 16, B shr 16, W) shl 16) or
+    Cardinal(Between((A shr 8) and 255, (B shr 8) and 255, W) shl 8) or
+    Cardinal(Between(A and 255, B and 255, W));
+end;
+
+function Tint(Color: Cardinal; Amount: Double): Cardinal;
+begin
+  if Amount < 0 then Result := MixColor(Color, $120B08, -Amount)
+  else Result := MixColor(Color, $FFF0CB, Amount);
+end;
+
+constructor TGaraponSurface.Create(Width, Height: Integer);
+begin
+  inherited Create;
+  FWidth := Width;
+  FHeight := Height;
+  SetLength(FPixels, Width * Height);
+end;
+
+procedure TGaraponSurface.Clear;
+begin
+  FillChar(FPixels[0], Length(FPixels) * SizeOf(TPIXEL_RGBA), 0);
+end;
+
+procedure TGaraponSurface.CopyFrom(Source: TGaraponSurface);
+begin
+  Move(Source.FPixels[0], FPixels[0], Length(FPixels) * SizeOf(TPIXEL_RGBA));
+end;
+
+procedure TGaraponSurface.Put(X, Y: Integer; const Pixel: TPIXEL_RGBA);
+var
+  P: PPIXEL_RGBA;
+  Remaining: Integer;
+begin
+  if Pixel.A = 0 then Exit;
+  P := @FPixels[Y * FWidth + X];
+  if (Pixel.A = 255) or (P^.A = 0) then
+  begin
+    P^ := Pixel;
+    Exit;
+  end;
+  Remaining := 255 - Pixel.A;
+  P^.R := Pixel.R + (P^.R * Remaining + 127) div 255;
+  P^.G := Pixel.G + (P^.G * Remaining + 127) div 255;
+  P^.B := Pixel.B + (P^.B * Remaining + 127) div 255;
+  P^.A := Pixel.A + (P^.A * Remaining + 127) div 255;
+end;
+
+procedure TGaraponSurface.Blend(X, Y: Integer; Color: Cardinal; Alpha: Double);
+var
+  P: TPIXEL_RGBA;
+begin
+  if (Alpha <= 0) or (X < 0) or (Y < 0) or (X >= FWidth) or (Y >= FHeight) then Exit;
+  P.A := Round(Min(1.0, Alpha) * 255);
+  P.R := ((Color shr 16) * P.A + 127) div 255;
+  P.G := (((Color shr 8) and 255) * P.A + 127) div 255;
+  P.B := ((Color and 255) * P.A + 127) div 255;
+  Put(X, Y, P);
+end;
+
+function WoodColor(Color: Cardinal; X, Y: Double): Cardinal; inline;
+var
+  Bend, Grain, Seam: Double;
+begin
+  Bend := Y + 1.35 * Sin(X * 0.031 + Y * 0.055) + 0.55 * Sin(X * 0.064);
+  Grain := 0.047 * Sin(Bend * 1.33) + 0.032 * Sin(Bend * 3.63 - X * 0.064) +
+    0.040 * Sin(Bend * 0.212 + 0.45 * Sin(X * 0.043));
+  Seam := Abs((Y + 9 - Floor((Y + 9) / 34) * 34) - 17);
+  if Seam < 1.1 then Grain := Grain - 0.29 * (1 - Seam / 1.1);
+  Result := Tint(Color, Grain);
+end;
+
+procedure TGaraponSurface.Polygon(const Points: array of TPointF; const Paint: TPaint);
+var
+  Normals: array[0..15] of record NX, NY, Offset: Double end;
+  I, J, X, Y: Integer;
+  Left, Right, Top, Bottom, Area, Side, DX, DY, Scale, Distance, YCenter: Double;
+  RowColor, Color: Cardinal;
+begin
+  if (Length(Points) < 3) or (Length(Points) > Length(Normals)) then Exit;
+  Left := Points[0].X; Right := Left;
+  Top := Points[0].Y; Bottom := Top;
+  Area := 0;
+  J := High(Points);
+  for I := 0 to High(Points) do
+  begin
+    Left := Min(Left, Points[I].X);
+    Right := Max(Right, Points[I].X);
+    Top := Min(Top, Points[I].Y);
+    Bottom := Max(Bottom, Points[I].Y);
+    Area := Area + Points[J].X * Points[I].Y - Points[I].X * Points[J].Y;
+    J := I;
+  end;
+  if Abs(Area) < 1E-6 then Exit;
+  Side := 1;
+  if Area < 0 then Side := -1;
+  J := High(Points);
+  for I := 0 to High(Points) do
+  begin
+    DX := Points[I].X - Points[J].X;
+    DY := Points[I].Y - Points[J].Y;
+    Scale := Side / Max(1E-6, Sqrt(DX * DX + DY * DY));
+    Normals[I].NX := -DY * Scale;
+    Normals[I].NY := DX * Scale;
+    Normals[I].Offset := -Normals[I].NX * Points[J].X - Normals[I].NY * Points[J].Y;
+    J := I;
+  end;
+  for Y := Max(0, Floor(Top - 1)) to Min(FHeight - 1, Ceil(Bottom)) do
+  begin
+    YCenter := Y + 0.5;
+    RowColor := MixColor(Paint.Top, Paint.Bottom, (YCenter - Top) / (Bottom - Top));
+    for X := Max(0, Floor(Left - 1)) to Min(FWidth - 1, Ceil(Right)) do
+    begin
+      Distance := 0.5;
+      for I := 0 to High(Points) do
+      begin
+        with Normals[I] do Distance := Min(Distance, NX * (X + 0.5) + NY * YCenter + Offset);
+        if Distance <= -0.5 then Break;
+      end;
+      if Distance <= -0.5 then Continue;
+      Color := RowColor;
+      if Paint.Grain then Color := WoodColor(Color, X + 0.5, YCenter);
+      Blend(X, Y, Color, Distance + 0.5);
+    end;
+  end;
+end;
+
+procedure TGaraponSurface.Ellipse(CX, CY, RX, RY: Double; const Paint: TPaint; Opacity: Double);
+var
+  X, Y: Integer;
+  U, V, Dist, EdgeScale: Double;
+  RowColor, Color: Cardinal;
+begin
+  EdgeScale := Min(RX, RY);
+  for Y := Max(0, Floor(CY - RY - 1)) to Min(FHeight - 1, Ceil(CY + RY)) do
+  begin
+    V := (Y + 0.5 - CY) / RY;
+    RowColor := MixColor(Paint.Top, Paint.Bottom, (V + 1) / 2);
+    for X := Max(0, Floor(CX - RX - 1)) to Min(FWidth - 1, Ceil(CX + RX)) do
+    begin
+      U := (X + 0.5 - CX) / RX;
+      Dist := 0.5 + (1 - Sqrt(U * U + V * V)) * EdgeScale;
+      if Dist <= 0 then Continue;
+      Color := RowColor;
+      if Paint.Grain then Color := WoodColor(Color, X + 0.5, Y + 0.5);
+      Blend(X, Y, Color, Min(1.0, Dist) * Opacity);
+    end;
+  end;
+end;
+
+procedure TGaraponSurface.Stroke(const A, B: TPointF; Radius: Double; const Paint: TPaint);
+var
+  X, Y: Integer;
+  DX, DY, TX, TY, U, Top, Bottom, Span, Dist: Double;
+  Color: Cardinal;
+begin
+  DX := B.X - A.X;
+  DY := B.Y - A.Y;
+  Span := Max(1E-6, DX * DX + DY * DY);
+  Top := Min(A.Y, B.Y) - Radius;
+  Bottom := Max(A.Y, B.Y) + Radius;
+  for Y := Max(0, Floor(Top - 1)) to Min(FHeight - 1, Ceil(Bottom)) do
+  begin
+    TY := Y + 0.5 - A.Y;
+    Color := MixColor(Paint.Top, Paint.Bottom, (Y + 0.5 - Top) / (Bottom - Top));
+    for X := Max(0, Floor(Min(A.X, B.X) - Radius - 1)) to
+      Min(FWidth - 1, Ceil(Max(A.X, B.X) + Radius)) do
+    begin
+      TX := X + 0.5 - A.X;
+      U := EnsureRange((DX * TX + DY * TY) / Span, 0.0, 1.0);
+      Dist := Sqrt(Sqr(TX - U * DX) + Sqr(TY - U * DY));
+      Blend(X, Y, Color, Radius + 0.5 - Dist);
+    end;
+  end;
+end;
+
+procedure TGaraponSurface.Blit(Source: TGaraponSurface; Left, Top: Integer);
+var
+  X, Y, LastX, LastY, FirstX, P: Integer;
+begin
+  FirstX := Max(0, -Left);
+  LastX := Min(Source.FWidth, FWidth - Left) - 1;
+  LastY := Min(Source.FHeight, FHeight - Top) - 1;
+  for Y := Max(0, -Top) to LastY do
+  begin
+    P := Y * Source.FWidth + FirstX;
+    for X := FirstX to LastX do
+    begin
+      Put(X + Left, Y + Top, Source.FPixels[P]);
+      Inc(P);
+    end;
+  end;
+end;
+
+function Sample(const P00, P10, P01, P11: TPIXEL_RGBA; FX, FY: Integer): TPIXEL_RGBA; inline;
+begin
+  Result.A := Between(Between(P00.A, P10.A, FX), Between(P01.A, P11.A, FX), FY);
+  if Result.A = 0 then Exit;
+  Result.R := Between(Between(P00.R, P10.R, FX), Between(P01.R, P11.R, FX), FY);
+  Result.G := Between(Between(P00.G, P10.G, FX), Between(P01.G, P11.G, FX), FY);
+  Result.B := Between(Between(P00.B, P10.B, FX), Between(P01.B, P11.B, FX), FY);
+end;
+
+procedure TGaraponSurface.Rotated(Source: TGaraponSurface; CX, CY, Radius, Angle: Double);
+var
+  X, Y, FirstX, IX, IY, FX, FY, P: Integer;
+  R2, OffsetY, Reach, C, S, PX, PY, BaseX, BaseY: Double;
+begin
+  if Angle = 0 then
+  begin
+    Blit(Source, Round(CX) - Source.FWidth div 2, Round(CY) - Source.FHeight div 2);
+    Exit;
+  end;
+  SinCos(Angle, S, C);
+  R2 := Sqr(Radius);
+  for Y := Max(0, Floor(CY - Radius)) to Min(FHeight - 1, Ceil(CY + Radius)) do
+  begin
+    OffsetY := Y + 0.5 - CY;
+    Reach := Sqrt(Max(0.0, R2 - Sqr(OffsetY)));
+    FirstX := Max(0, Floor(CX - Reach));
+    BaseX := Source.FWidth / 2 - 0.5 + S * OffsetY;
+    BaseY := Source.FHeight / 2 - 0.5 + C * OffsetY;
+    for X := FirstX to Min(FWidth - 1, Ceil(CX + Reach)) do
+    begin
+      PX := BaseX + C * (X + 0.5 - CX);
+      PY := BaseY - S * (X + 0.5 - CX);
+      IX := Floor(PX);
+      IY := Floor(PY);
+      if (IX < 0) or (IY < 0) or (IX >= Source.FWidth - 1) or (IY >= Source.FHeight - 1) then
+        Continue;
+      P := IY * Source.FWidth + IX;
+      if (Source.FPixels[P].A or Source.FPixels[P + 1].A or
+        Source.FPixels[P + Source.FWidth].A or Source.FPixels[P + Source.FWidth + 1].A) = 0 then Continue;
+      FX := Trunc((PX - IX) * 256);
+      FY := Trunc((PY - IY) * 256);
+      Put(X, Y, Sample(Source.FPixels[P], Source.FPixels[P + 1],
+        Source.FPixels[P + Source.FWidth], Source.FPixels[P + Source.FWidth + 1], FX, FY));
+    end;
+  end;
+end;
+
+procedure TGaraponSurface.ExportPixels(var Pixels: TGaraponPixels);
+var
+  I, A: Integer;
+begin
+  SetLength(Pixels, Length(FPixels));
+  Move(FPixels[0], Pixels[0], Length(FPixels) * SizeOf(TPIXEL_RGBA));
+  for I := 0 to High(Pixels) do
+  begin
+    A := Pixels[I].A;
+    if (A = 0) or (A = 255) then Continue;
+    Pixels[I].R := (Pixels[I].R * 255 + A div 2) div A;
+    Pixels[I].G := (Pixels[I].G * 255 + A div 2) div A;
+    Pixels[I].B := (Pixels[I].B * 255 + A div 2) div A;
+  end;
+end;
+
+end.
