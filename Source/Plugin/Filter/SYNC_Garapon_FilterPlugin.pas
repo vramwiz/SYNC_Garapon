@@ -18,7 +18,7 @@ implementation
 
 uses
   System.SysUtils, System.SyncObjs, Winapi.Windows, PluginFilterTable,
-  Garapon_Timeline, Garapon_Renderer, Garapon_Audio, Garapon_Parameters;
+  Garapon_Timeline, Garapon_Camera, Garapon_Renderer, Garapon_Audio, Garapon_Parameters;
 
 type
   TGaraponSession = class
@@ -28,6 +28,7 @@ type
   public
     constructor Create;
     destructor Destroy; override;
+    // 今回のホスト呼び出しへ画像を渡す。ホストのポインターは呼び出し中だけ借用する。
     function Render(Video: PFILTER_PROC_VIDEO): Byte;
   end;
 
@@ -53,14 +54,16 @@ var
   Timeline: TGaraponTimeline;
   Palette: TGaraponPalette;
   State: TGaraponFrame;
+  Camera: TGaraponCamera;
   Pixels: PPIXEL_RGBA;
 begin
   Timeline := ReadTimeline;
   Palette := ReadPalette;
-  State := EvaluateFrame(Timeline, Video^.Object_^.Time, ReadFocusTray);
+  State := EvaluateFrame(Timeline, Video^.Object_^.Time);
+  Camera := EvaluateCamera(Timeline, State, ReadViewMode);
   FLock.Acquire;
   try
-    Pixels := FRenderer.Render(Palette, State, Timeline.GradeCount);
+    Pixels := FRenderer.Render(Palette, State, Camera, Timeline.GradeCount);
     Video^.SetImageData(Pixels, GARAPON_WIDTH, GARAPON_HEIGHT);
     Result := 1;
   finally

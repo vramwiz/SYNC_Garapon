@@ -6,11 +6,7 @@
 
 interface
 
-uses AviUtl2FilterTypes, Garapon_Timeline, Garapon_Raster;
-
-const
-  GARAPON_WIDTH = 780;
-  GARAPON_HEIGHT = 520;
+uses AviUtl2FilterTypes, Garapon_Timeline, Garapon_Raster, Garapon_Camera;
 
 type
   TGaraponPart = (gpBody, gpTrim, gpBase, gpHandle, gpTray);
@@ -24,28 +20,41 @@ type
     procedure BuildDrum;
     procedure BuildBase;
     procedure DrawBall(const Ball: TGaraponBall; GradeCount: Integer;
-      ClipToMouth: Boolean; DrumAngle: Double = 0);
+      ClipToMouth: Boolean; DrumAngle: Double = 0; SinceLanding: Double = -1);
   public
+    // エフェクト単位で画素バッファと部品キャッシュを確保・解放する。
     constructor Create;
     destructor Destroy; override;
+    // 設定・抽選状態・構図を受け、780×520の非乗算RGBAを生成する。
     // 戻り値は描画器のバッファを指し、次回の Render または破棄まで有効。
     function Render(const Palette: TGaraponPalette; const State: TGaraponFrame;
-      GradeCount: Integer): PPIXEL_RGBA;
+      const Camera: TGaraponCamera; GradeCount: Integer): PPIXEL_RGBA;
   end;
 
 implementation
 
 uses System.Math, System.Types, System.SysUtils;
 
+type
+  TMetalPaint = record
+    Base, Shadow, Floor, Rim, Highlight, Glow: Cardinal;
+  end;
+
 const
-  Y_OFFSET = 20;
+  Y_OFFSET = GARAPON_SCENE_Y_OFFSET;
   SPRITE_SIZE = 420;
   FACE_CENTER = SPRITE_SIZE div 2;
   DRUM_REACH = 205;
   LIP_LEFT = 465;
   LIP_TOP = 431;
-  PRIZE_COLORS: array[1..9] of Cardinal =
-    ($D8A62E, $A7B9C8, $D52E32, $266CD7, $299C58, $F9E134, $884ACB, $EF7828, $ED74AF);
+  PRIZE_COLORS: array[3..9] of Cardinal =
+    ($D52E32, $266CD7, $299C58, $F9E134, $884ACB, $EF7828, $ED74AF);
+  METALS: array[1..2] of TMetalPaint = (
+    (Base: $BE821E; Shadow: $45260C; Floor: $F2CC68; Rim: $BA8333;
+      Highlight: $FFF6D3; Glow: $FFD263),
+    (Base: $889BAC; Shadow: $2A3440; Floor: $D1DFEC; Rim: $98AABB;
+      Highlight: $F7FCFF; Glow: $ABDAFF)
+  );
 
 function D(X, Y: Double): TPointF;
 begin
@@ -211,19 +220,89 @@ begin
   FTrayLip.Stroke(PointF(23, 19), PointF(258, 19), 0.85, Solid(Tint(Tray, -0.50)));
 end;
 
+function ReflectionBlend(Value: Double): Double; inline;
+begin
+  Value := EnsureRange(Value, 0.0, 1.0);
+  Result := Value * Value * (3 - 2 * Value);
+end;
+
+function LightPanel(X, Y, HalfWidth, HalfHeight: Double): Double; inline;
+begin
+  Result := 1 - ReflectionBlend((Max(Abs(X) / HalfWidth, Abs(Y) / HalfHeight) - 0.73) / 0.27);
+end;
+
+function ShadeMetal(const Paint: TMetalPaint; U, V, Z: Double): Cardinal;
+var
+  RX, RY, RZ, Horizon, Front, DarkBand, KeyLight, SideLight: Double;
+  Upper, Lower: Cardinal;
+begin
+  // 視線を球面の法線で反射させ、照明と床の色を方向ごとに映す。
+  RX := 2 * U * Z;
+  RY := 2 * V * Z;
+  RZ := 2 * Z * Z - 1;
+  Horizon := RY + 0.13 * RX;
+  Front := ReflectionBlend((RZ + 0.20) / 0.48);
+  Upper := MixColor(Paint.Shadow, Paint.Base, 0.40 - 0.30 * RY - 0.18 * RX + 0.22 * RZ);
+  Lower := MixColor(Paint.Base, Paint.Floor, 0.49 + 0.48 * RY + 0.16 * RZ);
+  Result := MixColor(Upper, Lower, ReflectionBlend((Horizon + 0.04) / 0.26));
+  DarkBand := (1 - ReflectionBlend((Abs(Horizon + 0.055) - 0.045) / 0.15)) * Front;
+  Result := MixColor(Result, Paint.Shadow, 0.68 * DarkBand);
+  Result := MixColor(Result, Paint.Rim, 0.55 * Sqr(1 - Z));
+  KeyLight := LightPanel(RX + 0.28 + 0.10 * RY, RY + 0.49, 0.58, 0.36);
+  SideLight := LightPanel(RX - 0.72 - 0.08 * RY, RY + 0.19, 0.12, 0.40);
+  Result := MixColor(Result, Paint.Highlight, Front * Max(KeyLight * 0.98, SideLight * 0.74));
+end;
+
+procedure DrawLandingGlint(Surface: TGaraponSurface; X, Y, SinceLanding: Double;
+  const Paint: TMetalPaint);
+const
+  Duration = 0.26;
+var
+  PX, PY: Integer;
+  T, Pulse, RX, RY, DX, DY, AlongX, AlongY, Horizontal, Vertical: Double;
+begin
+  if (SinceLanding <= 0) or (SinceLanding >= Duration) then Exit;
+  T := SinceLanding / Duration;
+  Pulse := Min(1.0, T * 7) * Sqr(1 - T);
+  RX := 5.0 + 4.0 * Pulse;
+  RY := 7.6 + 4.8 * Pulse;
+  Surface.Ellipse(X, Y, 5.2 + 2.5 * Pulse, 5.2 + 2.5 * Pulse, Solid(Paint.Glow), 0.18 * Pulse);
+  for PY := Floor(Y - RY) to Ceil(Y + RY) do
+  begin
+    DY := Abs(PY + 0.5 - Y);
+    AlongY := Max(0.0, 1 - DY / RY);
+    for PX := Floor(X - RX) to Ceil(X + RX) do
+    begin
+      DX := Abs(PX + 0.5 - X);
+      AlongX := Max(0.0, 1 - DX / RX);
+      Horizontal := AlongX * EnsureRange(1.7 * AlongX + 0.4 - DY, 0.0, 1.0);
+      Vertical := AlongY * EnsureRange(1.8 * AlongY + 0.4 - DX, 0.0, 1.0);
+      Surface.Blend(PX, PY, Paint.Highlight, Max(Horizontal, Vertical) * Pulse);
+    end;
+  end;
+  Surface.Ellipse(X, Y, 1.85, 1.85, Solid(Paint.Highlight), Pulse);
+end;
+
 procedure TGaraponRenderer.DrawBall(const Ball: TGaraponBall; GradeCount: Integer;
-  ClipToMouth: Boolean; DrumAngle: Double);
+  ClipToMouth: Boolean; DrumAngle, SinceLanding: Double);
 var
   X, Y: Integer;
-  YCenter, U, V, Z, LengthSquared, Lighting, Gloss, Alpha, Band: Double;
+  YCenter, U, V, Z, LengthSquared, Lighting, Gloss, Alpha: Double;
   Sine, Cosine, MouthX, MouthY, NormalX, NormalY: Double;
-  Base, Color, Shadow: Cardinal;
+  Color: Cardinal;
+  Metallic: Boolean;
+  Paint: TMetalPaint;
 begin
   YCenter := Ball.Y + Y_OFFSET;
-  Base := $F2F1E9;
-  if Ball.Grade < GradeCount then Base := PRIZE_COLORS[Ball.Grade];
-  Shadow := MixColor(Base, $12233C, 0.72);
-  if Ball.Grade = 1 then Shadow := $633009;
+  Metallic := (Ball.Grade >= Low(METALS)) and (Ball.Grade <= High(METALS));
+  if Metallic then Paint := METALS[Ball.Grade]
+  else
+  begin
+    Paint.Base := $F2F1E9;
+    if (Ball.Grade >= Low(PRIZE_COLORS)) and (Ball.Grade < GradeCount) then
+      Paint.Base := PRIZE_COLORS[Ball.Grade];
+    Paint.Shadow := MixColor(Paint.Base, $12233C, 0.72);
+  end;
   if ClipToMouth then
   begin
     SinCos(DrumAngle, Sine, Cosine);
@@ -233,6 +312,13 @@ begin
     MouthY := MouthY + Y_OFFSET;
     NormalX := 0.81 * Cosine - 0.58 * Sine;
     NormalY := 0.81 * Sine + 0.58 * Cosine;
+  end
+  else
+  begin
+    MouthX := 0;
+    MouthY := 0;
+    NormalX := 0;
+    NormalY := 0;
   end;
   if Ball.Y > TRAY_BALL_Y - 15 then
     FFrame.Ellipse(Ball.X + 0.8, TRAY_BALL_Y + Y_OFFSET + BALL_RADIUS - 1.1,
@@ -249,30 +335,20 @@ begin
           (Y + 0.5 - MouthY) * NormalY + 0.5);
       if Alpha <= 0 then Continue;
       Z := Sqrt(Max(0.0, 1 - LengthSquared));
-      Lighting := EnsureRange(-0.45 * U - 0.56 * V + 0.69 * Z, 0.0, 1.0);
-      if Ball.Grade <= 2 then
-      begin
-        Band := EnsureRange(0.14 + 0.80 * Lighting + 0.29 * Sin((V + 0.33 * U) * 8 + 1.4),
-          0.0, 1.0);
-        Gloss := 0.73 * Exp(-23 * Sqr(V + 0.22 * U + 0.46)) * (0.42 + 0.58 * Z);
-        Color := MixColor(MixColor(Shadow, Base, Band), $FFF7DE, Gloss);
-        if Ball.Grade = 2 then Color := MixColor(Color, $EBF6FF, 0.33 * Gloss);
-      end
+      if Metallic then Color := ShadeMetal(Paint, U, V, Z)
       else
       begin
+        Lighting := EnsureRange(-0.45 * U - 0.56 * V + 0.69 * Z, 0.0, 1.0);
         Gloss := 0.61 * Exp(-34 * (Sqr(U + 0.32) + Sqr(V + 0.45)));
-        Color := MixColor(MixColor(Shadow, Base, 0.42 + 0.58 * Lighting), $FFFCF6, Gloss);
+        Color := MixColor(MixColor(Paint.Shadow, Paint.Base, 0.42 + 0.58 * Lighting), $FFFCF6, Gloss);
       end;
       FFrame.Blend(X, Y, Color, Alpha);
     end;
+  if Metallic then DrawLandingGlint(FFrame, Ball.X - 3.8, YCenter - 4.1, SinceLanding, Paint);
 end;
 
 function TGaraponRenderer.Render(const Palette: TGaraponPalette; const State: TGaraponFrame;
-  GradeCount: Integer): PPIXEL_RGBA;
-const
-  CloseX = 585;
-  CloseY = 380;
-  CloseScale = 2.1;
+  const Camera: TGaraponCamera; GradeCount: Integer): PPIXEL_RGBA;
 var
   I: Integer;
 begin
@@ -284,23 +360,21 @@ begin
     BuildDrum;
     BuildBase;
     FStopped.CopyFrom(FBackdrop);
-    FStopped.Rotated(FFace, DRUM_X, DRUM_Y + Y_OFFSET, DRUM_REACH, 0);
+    FStopped.Rotated(FFace, DRUM_X, DRUM_Y + Y_OFFSET, DRUM_REACH, DRUM_IDLE_ANGLE);
     FReady := True;
   end;
-  if State.Angle = 0 then FFrame.CopyFrom(FStopped)
+  if State.Angle = DRUM_IDLE_ANGLE then FFrame.CopyFrom(FStopped)
   else
   begin
     FFrame.CopyFrom(FBackdrop);
     FFrame.Rotated(FFace, DRUM_X, DRUM_Y + Y_OFFSET, DRUM_REACH, State.Angle);
   end;
   for I := State.Count - 1 downto 0 do DrawBall(State.Tray[I], GradeCount, False);
-  if State.Flying then DrawBall(State.Incoming, GradeCount, State.AtMouth, State.Angle);
+  if State.Flying then
+    DrawBall(State.Incoming, GradeCount, State.AtMouth, State.Angle, State.SinceLanding);
   FFrame.Blit(FTrayLip, LIP_LEFT, LIP_TOP + Y_OFFSET);
-  if State.Focus = 0 then FFrame.ExportPixels(FOutput)
-  else
-    FFrame.ExportView(FOutput, GARAPON_WIDTH / 2 + (CloseX - GARAPON_WIDTH / 2) * State.Focus,
-      GARAPON_HEIGHT / 2 + (CloseY - GARAPON_HEIGHT / 2) * State.Focus,
-      1 - (1 - 1 / CloseScale) * State.Focus);
+  if Camera.IsWide then FFrame.ExportPixels(FOutput)
+  else FFrame.ExportView(FOutput, Camera.CenterX, Camera.CenterY, Camera.Step);
   Result := @FOutput[0];
 end;
 

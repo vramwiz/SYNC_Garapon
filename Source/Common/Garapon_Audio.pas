@@ -8,7 +8,8 @@ interface
 
 uses AviUtl2FilterTypes, Garapon_Timeline;
 
-// チャンネル別の32-bit PCMをホストへ渡す。Volumeは0..1。
+// ホストの絶対サンプル位置からチャンネル別の32-bit PCMを生成する。
+// Volume は0..1。有効な要求は1を返し、ホスト所有のバッファは保持しない。
 function RenderGaraponAudio(Audio: PFILTER_PROC_AUDIO; const Timeline: TGaraponTimeline;
   Volume: Double): Byte;
 
@@ -44,7 +45,7 @@ begin
   Result := ((Value * 48271 xor (Value shr 3)) mod 65521) / 65521.0;
 end;
 
-function Rattle(Elapsed, Duration, Turns: Double; DrawIndex: Integer): Double;
+function Rattle(Elapsed, Duration, BrakeTime, Turns: Double; DrawIndex: Integer): Double;
 var
   Tick, I: Integer;
   Rate, LocalTime, Pitch, Strength: Double;
@@ -60,7 +61,7 @@ begin
     Result := Result + Strength * Impact(LocalTime, Pitch, 69) +
       0.10 * Impact(LocalTime - 0.012, Pitch * 0.66, 58);
   end;
-  Result := Result * Min(1.0, Elapsed * 19) * Min(1.0, (Duration - Elapsed) * 22);
+  Result := Result * Min(1.0, Elapsed * 19) * Min(1.0, (Duration - Elapsed) / BrakeTime);
 end;
 
 function SampleValue(const Timeline: TGaraponTimeline; const Contacts: TContactTimes;
@@ -73,14 +74,15 @@ begin
   if not Timeline.Locate(Seconds, DrawIndex, Age) then Exit;
   Value := 0;
   if Age < Timeline.ReleaseLead then
-    Value := Rattle(Age + Timeline.ReleaseTime, Timeline.SpinTime, Timeline.Turns, DrawIndex);
-  if (Age >= 0) and (Age < SETTLE_TIME) then
+    Value := Rattle(Age + Timeline.ReleaseTime, Timeline.SpinTime,
+      Timeline.ReleaseLead - Timeline.MouthTime, Timeline.Turns, DrawIndex);
+  if (Age >= 0) and (Age < Timeline.SettledAge) then
   begin
     Value := Value + 0.36 * Impact(Age, 745, 95) +
       0.18 * Impact(Age - Timeline.MouthTime, 1280, 91) +
-      0.54 * Impact(Age - LAND_TIME, 515, 57) +
-      0.26 * Impact(Age - BOUNCE_TIME, 693, 82) +
-      0.12 * Impact(Age - ROLL_TIME, 883, 97);
+      0.54 * Impact(Age - Timeline.LandingAge, 515, 57) +
+      0.24 * Impact(Age - Timeline.ReboundAge, 693, 82) +
+      0.08 * Impact(Age - Timeline.RollingAge, 883, 97);
     if Age >= Contacts[0] then
       for I := 0 to Min(DrawIndex, Length(Contacts)) - 1 do
         Value := Value + (0.30 / (1 + 0.47 * I)) *
@@ -111,7 +113,7 @@ begin
     begin
       Start := Obj^.SampleIndex;
       Step := 1 / Rate;
-      for I := Low(Contacts) to High(Contacts) do Contacts[I] := ContactTime(I);
+      for I := Low(Contacts) to High(Contacts) do Contacts[I] := Timeline.ContactAge(I);
       for I := 0 to High(Samples) do
         Samples[I] := SampleValue(Timeline, Contacts, (Start + I) * Step, Volume);
     end;

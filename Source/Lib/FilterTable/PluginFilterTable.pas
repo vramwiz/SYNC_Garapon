@@ -18,31 +18,15 @@ procedure SetupPluginTable(Flag: Integer; Name, Label_, Information: PWideChar;
   VideoProc: TFuncProcVideo; AudioProc: TFuncProcAudio);
 // Add 系は呼出側の項目へ初期値を書き込み、アドレスを登録順に保持する。
 // 上限を超える登録では ERangeError を送出する。
-procedure AddFile(var Item: TFILTER_ITEM_FILE; Name, Value,
-  FileFilter: PWideChar);
-procedure AddButton(var Item: TFILTER_ITEM_BUTTON; Name: PWideChar;
-  Callback: TFilterItemButtonCallback); overload;
-procedure AddButton(var Item: TFILTER_ITEM_BUTTON; Name: PWideChar;
-  Callback: TFilterItemButtonCallback2); overload;
 procedure AddString(var Item: TFILTER_ITEM_STRING; Name, Value: PWideChar);
 procedure AddColor(var Item: TFILTER_ITEM_COLOR; Name: PWideChar;
   B, G, R: Byte; X: Byte = 255);
 procedure AddTrack(var Item: TFILTER_ITEM_TRACK; Name: PWideChar;
   Value, S, E, Step: Double);
-procedure AddCheck(var Item: TFILTER_ITEM_CHECK; Name: PWideChar;
-  Value: Byte);
 procedure AddSelect(var Item: TFILTER_ITEM_SELECT; Name: PWideChar;
   Value: Integer; List: Pointer);
 procedure AddGroup(var Item: TFILTER_ITEM_GROUP; Name: PWideChar;
   DefaultVisible: Byte);
-procedure AddAlwaysHideRule(var Item: TFILTER_ITEM_HIDE_RULE; Name: PWideChar);
-
-// 別ユニットで初期化済みの項目も同じ登録順へ組み込めるようにする。
-procedure AddFilterItem(var Item: TFILTER_ITEM_TRACK); overload;
-procedure AddFilterItem(var Item: TFILTER_ITEM_CHECK); overload;
-procedure AddFilterItem(var Item: TFILTER_ITEM_GROUP); overload;
-procedure AddFilterItem(var Item: TFILTER_ITEM_SELECT); overload;
-procedure AddFilterItem(var Item: TFILTER_ITEM_COLOR); overload;
 
 // DLL が所有する現在のテーブルを返す。呼出側で解放しない。
 function GetPluginTable: PFILTER_PLUGIN_TABLE;
@@ -88,36 +72,6 @@ begin
   GTable.Func_Destroy := nil;
 end;
 
-procedure AddFile(var Item: TFILTER_ITEM_FILE; Name, Value,
-  FileFilter: PWideChar);
-begin
-  Item.ItemType := 'file';
-  Item.Name := Name;
-  Item.Value := Value;
-  Item.FileFilter := FileFilter;
-  RegisterItem(@Item);
-end;
-
-procedure AddButton(var Item: TFILTER_ITEM_BUTTON; Name: PWideChar;
-  Callback: TFilterItemButtonCallback);
-begin
-  Item.ItemType := 'button';
-  Item.Name := Name;
-  Item.Callback := Callback;
-  Item.Callback2 := nil;
-  RegisterItem(@Item);
-end;
-
-procedure AddButton(var Item: TFILTER_ITEM_BUTTON; Name: PWideChar;
-  Callback: TFilterItemButtonCallback2);
-begin
-  Item.ItemType := 'button';
-  Item.Name := Name;
-  Item.Callback := nil;
-  Item.Callback2 := Callback;
-  RegisterItem(@Item);
-end;
-
 procedure AddString(var Item: TFILTER_ITEM_STRING; Name, Value: PWideChar);
 begin
   Item.ItemType := 'string';
@@ -150,15 +104,6 @@ begin
   RegisterItem(@Item);
 end;
 
-procedure AddCheck(var Item: TFILTER_ITEM_CHECK; Name: PWideChar;
-  Value: Byte);
-begin
-  Item.ItemType := 'check';
-  Item.Name := Name;
-  Item.Value := Value;
-  RegisterItem(@Item);
-end;
-
 procedure AddSelect(var Item: TFILTER_ITEM_SELECT; Name: PWideChar;
   Value: Integer; List: Pointer);
 begin
@@ -175,39 +120,6 @@ begin
   Item.ItemType := 'group';
   Item.Name := Name;
   Item.DefaultVisible := DefaultVisible;
-  RegisterItem(@Item);
-end;
-
-procedure AddAlwaysHideRule(var Item: TFILTER_ITEM_HIDE_RULE; Name: PWideChar);
-begin
-  Item := Default(TFILTER_ITEM_HIDE_RULE);
-  Item.ItemType := 'hiderule';
-  Item.Name := Name;
-  RegisterItem(@Item);
-end;
-
-procedure AddFilterItem(var Item: TFILTER_ITEM_TRACK);
-begin
-  RegisterItem(@Item);
-end;
-
-procedure AddFilterItem(var Item: TFILTER_ITEM_CHECK);
-begin
-  RegisterItem(@Item);
-end;
-
-procedure AddFilterItem(var Item: TFILTER_ITEM_GROUP);
-begin
-  RegisterItem(@Item);
-end;
-
-procedure AddFilterItem(var Item: TFILTER_ITEM_SELECT);
-begin
-  RegisterItem(@Item);
-end;
-
-procedure AddFilterItem(var Item: TFILTER_ITEM_COLOR);
-begin
   RegisterItem(@Item);
 end;
 

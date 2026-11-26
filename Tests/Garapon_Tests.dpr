@@ -7,7 +7,8 @@ uses
   System.SysUtils, System.Math, System.Diagnostics, System.Hash, Winapi.Windows,
   Vcl.Imaging.pngimage,
   AviUtl2FilterTypes in '..\Source\Lib\AviUtl2FilterTypes.pas',
-  Garapon_Timeline in '..\Source\Common\Garapon_Timeline.pas';
+  Garapon_Timeline in '..\Source\Common\Garapon_Timeline.pas',
+  Garapon_Camera in '..\Source\Common\Garapon_Camera.pas';
 
 type
   TInitialize = function(Version: Cardinal): Byte; cdecl;
@@ -20,6 +21,8 @@ type
   TItem = record Kind, Name: PWideChar end;
   PItemList = ^TItemList;
   TItemList = array[0..99] of Pointer;
+  PEffectList = ^TEffectList;
+  TEffectList = array[0..Ord(High(TGaraponViewMode)) + 1] of TFILTER_ITEM_SELECT_ITEM;
 
 var
   Table: PFILTER_PLUGIN_TABLE;
@@ -126,6 +129,97 @@ begin
     Result := Max(Result, Abs(Samples[I]));
 end;
 
+function BallLumaSpan(const Pixels: TPixels; Slot: Integer): Integer;
+var
+  X, Y, CX, CY, Luma, Lowest, Highest: Integer;
+  Pixel: TPIXEL_RGBA;
+begin
+  CX := Round(TRAY_BALL_X + Slot * BALL_PITCH);
+  CY := Round(TRAY_BALL_Y + GARAPON_SCENE_Y_OFFSET);
+  Lowest := 255;
+  Highest := 0;
+  // 静止球の内側を採り、輪郭のアンチエイリアスと受け皿の縁を除外する。
+  for Y := CY - 5 to CY + 5 do
+    for X := CX - 5 to CX + 5 do
+    begin
+      if Sqr(X - CX) + Sqr(Y - CY) > 25 then Continue;
+      Pixel := Pixels[Y * W + X];
+      Luma := (54 * Pixel.R + 183 * Pixel.G + 19 * Pixel.B) shr 8;
+      Lowest := Min(Lowest, Luma);
+      Highest := Max(Highest, Luma);
+    end;
+  Result := Highest - Lowest;
+end;
+
+procedure TestReleaseSpeed(const Timeline: TGaraponTimeline);
+var
+  I: Integer;
+  Release, Departure, Step, Previous, Angle, Advance, Cruise: Double;
+begin
+  Release := Timeline.StartWait + Timeline.ReleaseTime;
+  Departure := Release + Timeline.MouthTime;
+  Step := Timeline.MouthTime / 8;
+  Cruise := EvaluateFrame(Timeline, Release - Step).Angle -
+    EvaluateFrame(Timeline, Release - 2 * Step).Angle;
+  Check(Cruise > 0, 'Drum is stationary before release');
+  Previous := EvaluateFrame(Timeline, Release).Angle;
+  for I := 1 to 8 do
+  begin
+    Angle := EvaluateFrame(Timeline, Release + I * Step).Angle;
+    Check(Abs((Angle - Previous) - Cruise) < 1E-8, 'Drum changed speed before the ball cleared the outlet');
+    Previous := Angle;
+  end;
+  Advance := Cruise;
+  for I := 1 to 8 do
+  begin
+    Angle := EvaluateFrame(Timeline, Departure + I * Step).Angle;
+    Check((Angle > Previous) and (Angle - Previous < Advance),
+      'Drum did not start decelerating immediately after the ball cleared the outlet');
+    Advance := Angle - Previous;
+    Previous := Angle;
+  end;
+end;
+
+procedure TestBallMotion;
+var
+  Timeline: TGaraponTimeline;
+  A, B, C: TGaraponBall;
+  State: TGaraponFrame;
+  FlightSpan, RollSpan: Double;
+
+  function BallAt(Age: Double): TGaraponBall;
+  begin
+    Result := EvaluateFrame(Timeline, Timeline.ReleaseTime + Age).Incoming;
+  end;
+
+begin
+  Timeline.StartWait := 0;
+  Timeline.SetTiming(1, 0, 3);
+  Timeline.Grades := ParseGrades('5', 5);
+  FlightSpan := Timeline.LandingAge - Timeline.MouthTime;
+  A := BallAt(Timeline.MouthTime + FlightSpan * 0.25);
+  B := BallAt(Timeline.MouthTime + FlightSpan * 0.50);
+  C := BallAt(Timeline.MouthTime + FlightSpan * 0.75);
+  Check((B.X > A.X) and (Abs(C.X - 2 * B.X + A.X) < 1E-7), 'Flight did not preserve rightward velocity');
+  Check((B.Y > A.Y) and (C.Y - B.Y > B.Y - A.Y), 'Gravity did not accelerate the fall');
+  A := BallAt(Timeline.LandingAge);
+  B := BallAt((Timeline.LandingAge + Timeline.ReboundAge) / 2);
+  C := BallAt((Timeline.ReboundAge + Timeline.RollingAge) / 2);
+  Check((Abs(A.Y - TRAY_BALL_Y) < 1E-7) and (B.X > A.X) and (B.Y < A.Y - 4),
+    'Ball did not bounce forward from the tray');
+  Check((C.X > B.X) and (C.Y > B.Y) and (C.Y < TRAY_BALL_Y), 'Second bounce did not lose energy');
+
+  RollSpan := Timeline.SettledAge - Timeline.RollingAge;
+  A := BallAt(Timeline.RollingAge + RollSpan * 0.25);
+  B := BallAt(Timeline.RollingAge + RollSpan * 0.50);
+  C := BallAt(Timeline.RollingAge + RollSpan * 0.75);
+  Check((A.Y = TRAY_BALL_Y) and (B.Y = A.Y) and (C.Y = B.Y) and
+    (C.X > B.X) and (B.X - A.X > C.X - B.X), 'Rolling resistance did not slow the ball on the tray');
+  State := EvaluateFrame(Timeline, Timeline.ReleaseTime + Timeline.SettledAge + 0.01);
+  Check((not State.Flying) and (State.Count = 1) and (State.Tray[0].X = TRAY_BALL_X),
+    'Ball did not stop at the end of the roll');
+end;
+
 procedure TestTimeline;
 var
   Timeline: TGaraponTimeline;
@@ -139,6 +233,14 @@ begin
   Timeline.SetTiming(1, 0, 3);
   FirstRelease := Timeline.StartWait + Timeline.ReleaseTime;
   NextSpin := Timeline.StartWait + Timeline.CycleTime;
+  TestReleaseSpeed(Timeline);
+  State := EvaluateFrame(Timeline, 0);
+  SinCos(State.Angle, Sine, Cosine);
+  MouthX := EXIT_X;
+  MouthY := EXIT_Y;
+  RotateDrumPoint(MouthX, MouthY, Sine, Cosine);
+  Check(MouthX < DRUM_X - 100, 'Outlet did not point left while waiting');
+  Check(MouthY > DRUM_Y + 100, 'Outlet did not point down while waiting');
   PreviousAngle := -1;
   for I := 0 to 299 do
   begin
@@ -146,21 +248,24 @@ begin
     Check(State.Angle > PreviousAngle, 'Spin is not clockwise and increasing');
     PreviousAngle := State.Angle;
   end;
-  Check(Abs(PreviousAngle - 6 * Pi) < 0.01, 'Spin did not complete three revolutions');
-  Check(Abs(FirstRelease - 3.75) < 1E-8, 'Unexpected default release timing');
+  Check(Abs(PreviousAngle - (DRUM_IDLE_ANGLE + 6 * Pi)) < 0.01, 'Spin did not complete three revolutions');
+  Check(Abs(FirstRelease - 3.44253) < 1E-5, 'Unexpected default release timing');
   Check(not EvaluateFrame(Timeline, FirstRelease - 0.001).Flying, 'Ball appeared before release');
-  State := EvaluateFrame(Timeline, FirstRelease + 0.06);
+  State := EvaluateFrame(Timeline, FirstRelease + 0.03);
   Check(State.Flying and State.AtMouth and (State.Angle > 0), 'Ball did not release before the drum stopped');
   SinCos(-State.Angle, Sine, Cosine);
   RotateDrumPoint(State.Incoming.X, State.Incoming.Y, Sine, Cosine);
   Check((State.Incoming.X > EXIT_X) and (Abs(State.Incoming.Y - EXIT_Y) < 10),
     'Ball did not pass through the rotating outlet');
+  State := EvaluateFrame(Timeline, FirstRelease + Timeline.MouthTime);
+  Check(State.Flying and not State.AtMouth and (Abs(State.Angle - (DRUM_RELEASE_ANGLE + 6 * Pi)) < 1E-8),
+    'Ball did not clear the right-facing outlet at braking onset');
   DetachedFrames := 0;
-  for I := 112 to 119 do
+  for I := 105 to 119 do
   begin
     State := EvaluateFrame(Timeline, I / 30);
     if not (State.Flying and not State.AtMouth and (State.Angle > 0) and
-      (State.Angle < 6 * Pi - Pi / 120)) then Continue;
+      (State.Angle < DRUM_IDLE_ANGLE + 6 * Pi - Pi / 120)) then Continue;
     SinCos(State.Angle, Sine, Cosine);
     MouthX := EXIT_X + 1;
     MouthY := EXIT_Y;
@@ -169,25 +274,18 @@ begin
       'Airborne ball still intersects the outlet');
     Inc(DetachedFrames);
   end;
-  Check(DetachedFrames >= 4, 'Too few 30 fps frames show a separated ball and visible rotation');
+  Check(DetachedFrames >= 3, 'Too few 30 fps frames show a separated ball and visible rotation');
   State := EvaluateFrame(Timeline, 4);
-  Check(State.Flying and not State.AtMouth and (State.Angle = 0),
-    'Drum did not stop with the detached ball in flight');
+  Check(State.Angle = DRUM_IDLE_ANGLE, 'Drum did not stop at the initial angle');
   Check(Timeline.Locate(NextSpin, DrawIndex, Age) and (DrawIndex = 1) and
     (Abs(Age + Timeline.ReleaseTime) < 1E-8), 'Start wait was repeated');
-  State := EvaluateFrame(Timeline, FirstRelease - 0.15, True);
-  Check((State.Focus > 0) and (State.Focus < 1), 'Close-up did not ease in');
-  Check(EvaluateFrame(Timeline, FirstRelease, True).Focus > 0.8, 'Release was not shown close up');
-  Check(EvaluateFrame(Timeline, FirstRelease + 0.09, True).Focus = 1, 'Flight was not shown close up');
-  Check(EvaluateFrame(Timeline, FirstRelease + LAND_TIME, True).Focus = 1, 'Close-up ended before landing');
-  Check(EvaluateFrame(Timeline, NextSpin - 0.001, True).Focus < 0.01, 'Close-up did not ease out with zero delay');
-  Check(EvaluateFrame(Timeline, NextSpin, True).Focus = 0, 'Next draw did not start wide');
-  for I := 0 to 940 do
+  Check(EvaluateFrame(Timeline, NextSpin).Angle = DRUM_IDLE_ANGLE, 'Next draw did not start at rest');
+  for I := 0 to Ceil(Timeline.SettledAge * 1000) do
   begin
     Time := I / 1000;
     State := EvaluateFrame(Timeline, FirstRelease + 10 * Timeline.CycleTime + Time);
-    if Time < LAND_TIME - 0.00001 then Check(State.Count = 10, 'Tray lost a ball before contact')
-    else if Time > LAND_TIME + 0.00001 then
+    if Time < Timeline.LandingAge - 0.00001 then Check(State.Count = 10, 'Tray lost a ball before contact')
+    else if Time > Timeline.LandingAge + 0.00001 then
     begin
       Check(State.Count + Ord(State.Flying) = 10, 'Tray exceeded retention limit');
       Check((not State.Flying) or (State.Tray[0].X - State.Incoming.X >= 2 * BALL_RADIUS - 1E-7),
@@ -199,7 +297,7 @@ begin
   end;
   for I := 0 to MAX_TRAY_BALLS - 2 do
   begin
-    Time := FirstRelease + 10 * Timeline.CycleTime + ContactTime(I);
+    Time := FirstRelease + 10 * Timeline.CycleTime + Timeline.ContactAge(I);
     State := EvaluateFrame(Timeline, Time - 0.001);
     Check(State.Tray[I].X = TRAY_BALL_X + I * BALL_PITCH, 'Ball moved before contact');
     State := EvaluateFrame(Timeline, Time + 0.001);
@@ -208,39 +306,106 @@ begin
   FinalState := EvaluateFrame(Timeline, 1000);
   Check((FinalState.Count = 10) and (FinalState.Tray[0].Grade = 3) and
     (FinalState.Tray[9].Grade = 3) and (FinalState.Tray[8].Grade = 4), 'FIFO order is incorrect');
-  Check(EvaluateFrame(Timeline, 1000, True).Focus = 1, 'Final result did not stay close');
+  for I := 1 to FinalState.Count - 1 do
+    Check(FinalState.Tray[I].X > FinalState.Tray[I - 1].X, 'Older balls were not placed to the right');
   Check(not EvaluateFrame(Timeline, Infinity).Flying, 'Non-finite time released a ball');
   Timeline.SetTiming(0.01, 0, 1);
-  State := EvaluateFrame(Timeline, Timeline.StartWait + Timeline.ReleaseTime, True);
-  Check(State.Flying and (State.Angle >= 2 * Pi - 26 * Pi / 180 - 1E-8) and (State.Angle < 2 * Pi),
+  TestReleaseSpeed(Timeline);
+  State := EvaluateFrame(Timeline, Timeline.StartWait + Timeline.ReleaseTime);
+  Check(State.Flying and (State.Angle >= 2 * Pi - Pi / 10 - 1E-8) and (State.Angle < 2 * Pi),
     'Fast release did not align with the tray');
   State := EvaluateFrame(Timeline, Timeline.StartWait + Timeline.ReleaseTime +
     (Timeline.MouthTime + Timeline.ReleaseLead) / 2);
-  Check(State.Flying and not State.AtMouth and (State.Angle > 0), 'Fast release stayed attached until stop');
+  Check(State.Flying and not State.AtMouth and (State.Angle > 2 * Pi), 'Fast release stayed attached until stop');
+  Timeline.SetTiming(60, 2, 1);
+  State := EvaluateFrame(Timeline, Timeline.StartWait + Timeline.ReleaseTime + Timeline.SettledAge + 1);
+  Check((State.Count = 1) and (not State.Flying) and (State.Angle <> DRUM_IDLE_ANGLE),
+    'Settled ball was not shown through a longer stop');
+  Check(Abs(Timeline.CycleTime - 62) < 1E-8, 'Next draw did not wait for the previous spin to stop');
+  Writeln('Timeline: left-down rest, right-down release at constant speed, braking and FIFO capacity OK.');
+end;
+
+procedure TestCamera;
+var
+  Timeline: TGaraponTimeline;
+  Mode: TGaraponViewMode;
+  Release, NextSpin, LastRelease: Double;
+  Before, After: TGaraponCamera;
+
+  function Shot(Seconds: Double; ViewMode: TGaraponViewMode): TGaraponCamera;
+  begin
+    Result := EvaluateCamera(Timeline, EvaluateFrame(Timeline, Seconds), ViewMode);
+  end;
+
+begin
+  Timeline.StartWait := 1;
+  Timeline.SetTiming(1, 0, 3);
+  Timeline.Grades := ParseGrades('5,1', 5);
+  Release := Timeline.StartWait + Timeline.ReleaseTime;
+  NextSpin := Timeline.StartWait + Timeline.CycleTime;
+  Before := Shot(Release - 0.15, gvmTrayZoom);
+  Check((Before.Step > 1 / 2.1) and (Before.Step < 1), 'Close-up did not ease in');
+  Check(Shot(Release, gvmTrayZoom).Step < 0.64, 'Release was not shown close up');
+  Check(Abs(Shot(Release + 0.16, gvmTrayZoom).Step - 1 / 2.1) < 1E-8, 'Flight was not shown close up');
+  Check(Shot(NextSpin - 0.001, gvmTrayZoom).Step > 0.99, 'Close-up did not ease out with zero delay');
+
+  Before := Shot(Release + 0.06, gvmFollowBall);
+  After := Shot(Release + 0.26, gvmFollowBall);
+  Check((After.CenterX > Before.CenterX) and (After.CenterY > Before.CenterY), 'Camera did not follow the ball');
+  Check(Shot(Release + Timeline.LandingAge + 0.27, gvmFollowBall).CenterX = 585,
+    'Follow shot did not reveal the tray');
+
+  Before := Shot(Release - 0.001, gvmDrumThenTray);
+  After := Shot(Release, gvmDrumThenTray);
+  Check((Before.CenterX < DRUM_X + 20) and (After.CenterX = 585), 'Drum shot did not cut to tray on release');
+
+  for Mode := gvmTrayZoom to gvmDrumThenTray do
+  begin
+    Check(Shot(0.99, Mode).IsWide and Shot(NextSpin, Mode).IsWide, 'Camera did not start wide');
+    Check(Shot(1000, Mode).CenterX = 585, 'Final result did not stay close');
+  end;
+
+  LastRelease := Release + Timeline.CycleTime;
+  Check(Shot(Release + Timeline.LandingAge + 0.10, gvmFinalTray).IsWide and
+    Shot(LastRelease - 0.43, gvmFinalTray).IsWide, 'Final-tray zoom started before the last draw approached release');
+  Before := Shot(LastRelease - 0.30, gvmFinalTray);
+  After := Shot(LastRelease - 0.05, gvmFinalTray);
+  Check((Before.Step < 1) and (After.Step < Before.Step) and (After.CenterX > Before.CenterX),
+    'Final-tray zoom did not ease in before release');
+  Check(Shot(LastRelease + 0.13, gvmFinalTray).CenterX = 585, 'Final tray was not framed as the ball fell');
+  Check(Shot(1000, gvmFinalTray).CenterX = 585, 'Final-tray zoom did not hold the result');
   Timeline.Grades := nil;
-  Check(EvaluateFrame(Timeline, 1000, True).Focus = 0, 'Empty results changed composition');
-  Writeln('Timeline: early release, close-up, collisions and FIFO capacity OK.');
+  for Mode := Low(TGaraponViewMode) to High(TGaraponViewMode) do
+    Check(Shot(1000, Mode).IsWide, 'Empty results changed composition');
+  Writeln('Camera: legacy zoom, ball tracking, drum-to-tray cut and final-tray zoom OK.');
 end;
 
 procedure TestPlugin(const OutputDirectory: string);
 const
   DefaultResults = '5,5,3,5,1,2';
   TestResults = '1,2,3,4,5,6,7,8,9,10,2,3';
-  FirstRelease = 3.75;
-  SecondRelease = 9.44;
+  MenuOrder: array[0..Ord(High(TGaraponViewMode))] of TGaraponViewMode =
+    (gvmWide, gvmTrayZoom, gvmFinalTray, gvmFollowBall, gvmDrumThenTray);
 var
   ResultsItem: PFILTER_ITEM_STRING;
-  GradeCount, Volume: PFILTER_ITEM_TRACK;
+  GradeCount, Volume, TurnTime, TurnCount: PFILTER_ITEM_TRACK;
   Body, Handle: PFILTER_ITEM_COLOR;
   Effect: PFILTER_ITEM_SELECT;
   Start, Turning, Falling, FinalFrame, Mixed, Clean: TPixels;
   CloseMouth, CloseFalling, CloseFinal, AirborneWide, StoppedWide: TPixels;
+  FollowShot, DrumShot, TrayShot, FinalTrayShot, EarlyWide, BeforeFinalZoom, FinalWide: TPixels;
+  GoldGlint, SilverGlint, WhiteBall, GoldPreview, SilverPreview, MetalLineup: TPixels;
   A, B, C, Muted: TSamples;
   ColorBefore: Byte;
-  I, ContactSample, FirstSample, SecondSample: Integer;
+  I, FirstSample: Integer;
+  Timing, ContactTiming: TGaraponTimeline;
+  Mode: TGaraponViewMode;
+  FirstRelease, ContactStart, LastRelease, FinalZoomTime, GlintTime: Double;
   Hash: THashSHA2;
   Clock: TStopwatch;
 begin
+  Timing.SetTiming(1, 2, 3);
+  FirstRelease := 1 + Timing.ReleaseTime;
   Check((Table^.Name = '福引き演出') and (Table^.Label_ = 'SYNC'), 'Registration name is incorrect');
   Check(Table^.Flag = FILTER_FLAG_INPUT or FILTER_FLAG_VIDEO or FILTER_FLAG_AUDIO or
     FILTER_FLAG_USERDATA, 'Registration is not a media object');
@@ -254,20 +419,30 @@ begin
     'Incorrect default settings');
   Check((GradeCount^.S = 5) and (GradeCount^.E = 10) and (Volume^.Step = 0.01), 'Invalid setting bounds');
   Check(PFILTER_ITEM_TRACK(Item('開始待ち時間', 'track'))^.Value = 1, 'Wrong initial wait');
-  Check(PFILTER_ITEM_TRACK(Item('1回転の時間', 'track'))^.Step = 0.01, 'Wrong revolution step');
-  Check(PFILTER_ITEM_TRACK(Item('回転数', 'track'))^.Value = 3, 'Wrong initial turns');
+  TurnTime := Item('1回転の時間', 'track');
+  TurnCount := Item('回転数', 'track');
+  Check((TurnTime^.Value = 1) and (TurnTime^.Step = 0.01), 'Wrong revolution timing');
+  Check(TurnCount^.Value = 3, 'Wrong initial turns');
   Check(PFILTER_ITEM_TRACK(Item('排出後待ち時間', 'track'))^.Value = 2, 'Wrong initial post-draw wait');
   Check((Effect^.Value = 0) and (Effect^.List^.Name = 'なし'), 'Close-up is enabled by default');
+  for I := Low(MenuOrder) to High(MenuOrder) do
+    with PEffectList(Effect^.List)^[I] do
+      Check((Name <> nil) and (Value = Ord(MenuOrder[I])), 'Camera option order or stored value is incorrect');
+  Check(PEffectList(Effect^.List)^[Ord(High(TGaraponViewMode)) + 1].Name = nil, 'Camera menu is not terminated');
+  Check(PEffectList(Effect^.List)^[2].Name = '最後に受け皿アップ', 'Final tray is not beside the regular zoom');
   Check(Handle^.B > Handle^.R, 'Handle does not default to a cool metal color');
 
   Start := Render(0);
   Turning := Render(2.5);
   Falling := Render(FirstRelease + 0.27);
-  AirborneWide := Render(3.85);
+  AirborneWide := Render(FirstRelease + 0.13);
   StoppedWide := Render(4.00);
   FinalFrame := Render(80);
-  Check((AirborneWide[304 * W + 494].A = 255) and (StoppedWide[304 * W + 494].A = 0),
+  Check((AirborneWide[356 * W + 483].A = 255) and (StoppedWide[356 * W + 483].A = 0),
     'Rendered ball was not visible outside the outlet before the drum stopped');
+  Check((Start[369 * W + 157].A = 255) and
+    CompareMem(@Start[369 * W + 157], @StoppedWide[369 * W + 157], SizeOf(TPIXEL_RGBA)),
+    'Rendered outlet did not return to the left-down position');
   Check(Start[0].A = 0, 'Background is not transparent');
   Check(SameFrame(Start, Render(0.99)) and not SameFrame(Start, Turning), 'Start waiting or rotation failed');
   Check(SameFrame(Turning, Render(2.5)) and SameFrame(Falling, Render(FirstRelease + 0.27)),
@@ -294,15 +469,64 @@ begin
   Body^.G := ColorBefore;
   Check(SameFrame(Clean, Render(80)), 'Restoring colors did not restore the picture');
   Effect^.Value := 1;
-  CloseMouth := Render(FirstRelease + 0.05);
-  CloseFalling := Render(3.85);
+  CloseMouth := Render(FirstRelease + 0.03);
+  CloseFalling := Render(FirstRelease + 0.13);
   CloseFinal := Render(80);
   Check(not SameFrame(CloseFalling, Falling) and not SameFrame(Clean, CloseFinal), 'Close-up did not reframe image');
-  Check(SameFrame(Start, Render(0.99)) and SameFrame(CloseMouth, Render(FirstRelease + 0.05)),
+  Check(SameFrame(Start, Render(0.99)) and SameFrame(CloseMouth, Render(FirstRelease + 0.03)),
     'Changing frames disturbed framing or early release');
   Check(SameFrame(CloseFinal, Render(4000)), 'Final close-up is not held');
   Effect^.Value := 0;
   Check(SameFrame(Clean, Render(80)), 'Turning the effect off did not restore wide framing');
+  LastRelease := FirstRelease + 9 * Timing.CycleTime;
+  FinalZoomTime := LastRelease - 0.045;
+  EarlyWide := Render(FirstRelease + Timing.LandingAge + 0.10);
+  BeforeFinalZoom := Render(LastRelease - 0.48);
+  FinalWide := Render(FinalZoomTime);
+
+  Effect^.Value := Ord(gvmFollowBall);
+  FollowShot := Render(FirstRelease + 0.13);
+  Check(not SameFrame(CloseFalling, FollowShot) and SameFrame(CloseFinal, Render(80)),
+    'Ball tracking did not follow the ball and reveal the final tray');
+  Check(SameFrame(FollowShot, Render(FirstRelease + 0.13)), 'Tracking changed on reverse seek');
+  Effect^.Value := Ord(gvmDrumThenTray);
+  DrumShot := Render(2.5);
+  TrayShot := Render(FirstRelease + 0.03);
+  Check(not SameFrame(DrumShot, Turning) and not SameFrame(TrayShot, CloseMouth),
+    'Drum-to-tray option did not alter rotation and release framing');
+  Effect^.Value := Ord(gvmFinalTray);
+  FinalTrayShot := Render(FinalZoomTime);
+  Check(SameFrame(EarlyWide, Render(FirstRelease + Timing.LandingAge + 0.10)) and
+    SameFrame(BeforeFinalZoom, Render(LastRelease - 0.48)) and
+    not SameFrame(FinalWide, FinalTrayShot), 'Final-tray zoom did not begin before the last release');
+  Check(SameFrame(CloseFinal, Render(80)) and SameFrame(FinalTrayShot, Render(FinalZoomTime)),
+    'Final-tray zoom changed on seek or failed to hold the last result');
+  Effect^.Value := -1;
+  Check(SameFrame(Clean, Render(80)), 'Unknown effect did not fall back to wide');
+  Effect^.Value := Ord(gvmWide);
+
+  GlintTime := FirstRelease + Timing.LandingAge + 0.055;
+  ResultsItem^.Value := '1';
+  GoldGlint := Render(GlintTime);
+  ResultsItem^.Value := '2';
+  SilverGlint := Render(GlintTime);
+  ResultsItem^.Value := '10';
+  WhiteBall := Render(GlintTime);
+  // 玉の輪郭の外で受け皿に重なる光だけを調べる。
+  I := 430 * W + 502;
+  Check((GoldGlint[I].R > WhiteBall[I].R + 8) and (SilverGlint[I].B > WhiteBall[I].B + 8),
+    'Landing glint did not appear exclusively for the metallic balls');
+  ResultsItem^.Value := '1';
+  Check(SameFrame(GoldGlint, Render(GlintTime)), 'Landing glint changed on reverse seek');
+  // 静止時の左から白、銀、金、黄を同じ照明・位置関係で比較する。
+  ResultsItem^.Value := '6,1,2,10';
+  MetalLineup := Render(80);
+  Check(BallLumaSpan(MetalLineup, 2) > BallLumaSpan(MetalLineup, 3) + 25,
+    'Gold lacks stronger reflection contrast than yellow');
+  Check(BallLumaSpan(MetalLineup, 1) > BallLumaSpan(MetalLineup, 0) + 25,
+    'Silver lacks stronger reflection contrast than white');
+  ResultsItem^.Value := '1';
+
   if OutputDirectory <> '' then
   begin
     ForceDirectories(OutputDirectory);
@@ -316,6 +540,19 @@ begin
     SavePNG(CloseFinal, IncludeTrailingPathDelimiter(OutputDirectory) + '08_close_finished.png');
     SavePNG(AirborneWide, IncludeTrailingPathDelimiter(OutputDirectory) + '09_before_stop.png');
     SavePNG(StoppedWide, IncludeTrailingPathDelimiter(OutputDirectory) + '10_after_stop.png');
+    SavePNG(FollowShot, IncludeTrailingPathDelimiter(OutputDirectory) + '11_follow_ball.png');
+    SavePNG(DrumShot, IncludeTrailingPathDelimiter(OutputDirectory) + '12_drum.png');
+    SavePNG(TrayShot, IncludeTrailingPathDelimiter(OutputDirectory) + '13_cut_to_tray.png');
+    SavePNG(FinalTrayShot, IncludeTrailingPathDelimiter(OutputDirectory) + '14_zoom_before_final_release.png');
+    Effect^.Value := Ord(gvmTrayZoom);
+    GoldPreview := Render(GlintTime);
+    ResultsItem^.Value := '2';
+    SilverPreview := Render(GlintTime);
+    SavePNG(GoldPreview, IncludeTrailingPathDelimiter(OutputDirectory) + '15_gold_glint.png');
+    SavePNG(SilverPreview, IncludeTrailingPathDelimiter(OutputDirectory) + '16_silver_glint.png');
+    ResultsItem^.Value := '6,1,2,10';
+    SavePNG(Render(80), IncludeTrailingPathDelimiter(OutputDirectory) + '17_metal_comparison.png');
+    Effect^.Value := Ord(gvmWide);
   end;
   GradeCount^.Value := 5;
   ResultsItem^.Value := DefaultResults;
@@ -324,23 +561,35 @@ begin
   A := Sound(0, Scene.SampleRate * 12);
   Check((Peak(A, 0.0, 0.99) = 0) and (Peak(A, 1.2, 3.8) > 0.015), 'Rattle activity is misplaced');
   Check((Peak(A, FirstRelease, FirstRelease + 0.07) > 0.03) and
-    (Peak(A, FirstRelease + LAND_TIME, FirstRelease + LAND_TIME + 0.07) > 0.06), 'Early eject or impact missing');
-  Check(Peak(A, FirstRelease + SETTLE_TIME + 0.03, FirstRelease + SETTLE_TIME + 1.97) = 0,
+    (Peak(A, FirstRelease + Timing.LandingAge, FirstRelease + Timing.LandingAge + 0.07) > 0.06),
+    'Eject or ballistic impact missing');
+  Check(Peak(A, FirstRelease + Timing.SettledAge + 0.03, FirstRelease + Timing.SettledAge + 1.97) = 0,
     'Post-draw waiting is not silent');
-  ContactSample := Round(ContactTime(0) * Scene.SampleRate);
   FirstSample := Round(FirstRelease * Scene.SampleRate);
-  SecondSample := Round(SecondRelease * Scene.SampleRate);
-  for I := Round(0.25 * Scene.SampleRate) to ContactSample - 1 do
-    Check(Abs(A[FirstSample + I] - A[SecondSample + I]) < 0.000001,
-      'Previous ball affected the sound before contact');
-  Check(not CompareMem(@A[FirstSample + ContactSample], @A[SecondSample + ContactSample],
-    1000 * SizeOf(Single)), 'Contact with a previous ball did not produce sound');
+  // 2回の接触をガラガラ音と分けて検査できるよう、回転を短くして音量を比較する。
+  ContactTiming.SetTiming(0.22, 2, 1);
+  TurnTime^.Value := 0.22;
+  TurnCount^.Value := 1;
+  ContactStart := 1 + ContactTiming.ReleaseTime + ContactTiming.ContactAge(0) + 0.006;
+  B := Sound(Round(ContactStart * Scene.SampleRate), Round(0.025 * Scene.SampleRate));
+  C := Sound(Round((ContactStart + ContactTiming.CycleTime) * Scene.SampleRate), Length(B));
+  Check((Peak(B, 0, 0.025) < 0.015) and (Peak(C, 0, 0.025) > 0.025),
+    'Contact with a previous ball did not produce sound');
+  TurnTime^.Value := 1;
+  TurnCount^.Value := 3;
   Hash := THashSHA2.Create;
   Hash.Update(A[0], Length(A) * SizeOf(Single));
   Writeln('Default waveform SHA-256: ', Hash.HashAsString);
   B := Sound(FirstSample, 30000);
   Check(CompareMem(@A[FirstSample], @B[0], Length(B) * SizeOf(Single)),
     'PCM changed after seeking to a different block boundary');
+  for Mode := gvmFollowBall to gvmFinalTray do
+  begin
+    Effect^.Value := Ord(Mode);
+    C := Sound(FirstSample, Length(B));
+    Check(CompareMem(@B[0], @C[0], Length(B) * SizeOf(Single)), 'Camera effect changed time or audio');
+  end;
+  Effect^.Value := Ord(gvmWide);
   Volume^.Value := 100;
   C := Sound(FirstSample, Length(B));
   for I := 0 to High(B) do
@@ -379,9 +628,13 @@ var
 begin
   try
     Check(ParamCount >= 1, 'Pass the path to SYNC_Garapon.auf2.');
+    Check((SizeOf(TFILTER_PROC_VIDEO) = 328) and
+      (NativeUInt(@Video.UserData) - NativeUInt(@Video) = 280), 'Video ABI layout is incorrect');
     Check((SizeOf(TFILTER_PROC_AUDIO) = 96) and
       (NativeUInt(@Audio.UserData) - NativeUInt(@Audio) = 72), 'Audio ABI layout is incorrect');
     TestTimeline;
+    TestBallMotion;
+    TestCamera;
     LibraryHandle := LoadLibrary(PWideChar(ParamStr(1)));
     if LibraryHandle = 0 then RaiseLastOSError;
     try

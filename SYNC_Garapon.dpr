@@ -12,6 +12,7 @@ uses
   AviUtl2FilterTypes in 'Source\Lib\AviUtl2FilterTypes.pas',
   PluginFilterTable in 'Source\Lib\FilterTable\PluginFilterTable.pas',
   Garapon_Timeline in 'Source\Common\Garapon_Timeline.pas',
+  Garapon_Camera in 'Source\Common\Garapon_Camera.pas',
   Garapon_Raster in 'Source\Common\Garapon_Raster.pas',
   Garapon_Renderer in 'Source\Common\Garapon_Renderer.pas',
   Garapon_Audio in 'Source\Common\Garapon_Audio.pas',

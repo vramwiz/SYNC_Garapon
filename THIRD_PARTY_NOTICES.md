@@ -12,4 +12,5 @@
 ## 継承元
 
 - SYNC_WeatherFX から Delphi の Win64 プロジェクト設定、DLL の公開関数、SDK 型、フィルターテーブルの共通登録処理を継承しています。
+- SYNC_Sanpai の配布 ZIP 作成手順を、SYNC_Garapon の構成に合わせて使用しています。
 - 共通登録処理の由来は SYNC_AquaFX、SYNC_ParticleFX、SYNC_Mine、Syncroh2 / SYNC_Lyrics です。Win64 のビルド設定とビルドイベントは SYNC_PhotoShot に由来します。

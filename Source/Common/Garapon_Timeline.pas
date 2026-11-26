@@ -16,32 +16,35 @@ const
   DRUM_Y = 214;
   EXIT_X = 455.0;
   EXIT_Y = 307.0;
-  LAND_TIME = 0.41;
-  BOUNCE_TIME = 0.55;
-  ROLL_TIME = 0.61;
-  SETTLE_TIME = 0.94;
+  DRUM_IDLE_ANGLE = 105 * Pi / 180; // 排出口は左斜め下
+  DRUM_RELEASE_ANGLE = 0.0;         // 排出口は受け皿側の右斜め下
 
 type
   TGaraponTimeline = record
   private
-    FRampIn, FRampOut, FTravelTime, FDepartureAngle: Double;
+    FRampIn, FBrakeTime, FCruiseSpeed, FStopAngle: Double;
     function AngleAt(Elapsed: Double): Double;
   public
     Grades: TArray<Byte>;
     GradeCount, Turns: Integer;
     StartWait, SpinTime, ReleaseTime, ReleaseLead, MouthTime, CycleTime: Double;
-    // 1回転と待ちの秒数から、1抽選内の回転・先行排出・終了時刻を設定する。
+    LandingAge, ReboundAge, RollingAge, SettledAge: Double;
+    // 検査済みの回転秒数・待ち秒数・回転数から抽選の時刻を初期化する。
+    // LandingAge などの Age は排出開始を起点とする秒数。
     procedure SetTiming(TurnSeconds, PauseSeconds: Double; TurnCount: Integer);
     // 有効な抽選番号と、排出を基準とした秒数。初回待ちと完了後は False。
     function Locate(Seconds: Double; out DrawIndex: Integer; out Age: Double): Boolean;
+    // 排出を基準に、受け皿の左から Slot 番目に衝突が伝わる時刻を秒で返す。
+    function ContactAge(Slot: Integer): Double;
   end;
   TGaraponBall = record
     Grade: Byte;
     X, Y: Double;
   end;
   TGaraponFrame = record
-    Angle, Focus: Double;
-    Count: Integer;
+    Angle, Age, SinceLanding: Double;
+    DrawIndex, Count: Integer;
+    ActiveDraw: Boolean;
     Tray: array[0..MAX_TRAY_BALLS - 1] of TGaraponBall;
     Flying, AtMouth: Boolean;
     Incoming: TGaraponBall;
@@ -49,24 +52,81 @@ type
 
 // コンマ区切りの十進整数を元の順序で取り出す。無効な項目は読み飛ばす。
 function ParseGrades(const Text: string; GradeCount: Integer): TArray<Byte>;
-// 指定時刻の回転角、全可視球、寄りの強さ（0..1）を返す。
-function EvaluateFrame(const Timeline: TGaraponTimeline; Seconds: Double;
-  FocusTray: Boolean = False): TGaraponFrame;
+// オブジェクト内の経過秒から可視球と状態を直接求める。前のフレームは参照しない。
+function EvaluateFrame(const Timeline: TGaraponTimeline; Seconds: Double): TGaraponFrame;
 // 胴に固定された点を、同じ回転角でシーン内の座標へ変換する。
 procedure RotateDrumPoint(var X, Y: Double; Sine, Cosine: Double);
-// 排出を基準に、受け皿の列（手前から0始まり）で接触が起こる秒数を返す。
-function ContactTime(Slot: Integer): Double;
-
 implementation
 
 uses System.Math, System.Character;
 
 const
-  LAND_X = 503.0;
-  ROLL_X = 507.0;
+  LAUNCH_X = EXIT_X + 21;
+  LAUNCH_Y = EXIT_Y + 11;
+  LAUNCH_VX = 118.0;
+  LAUNCH_VY = 58.0;
+  GRAVITY = 3980.0;
+  RESTITUTION = 0.22;
+  IMPACT_FRICTION = 0.032;
   BALL_DIAMETER = 2 * BALL_RADIUS;
   BALL_GAP = BALL_PITCH - BALL_DIAMETER;
   CONTACT_X = TRAY_BALL_X - BALL_DIAMETER;
+  BRAKE_ARC = DRUM_IDLE_ANGLE - DRUM_RELEASE_ANGLE;
+
+type
+  TBallFlight = record
+    StartTime, X, Y, VX, VY: Double;
+  end;
+  TBallMotion = record
+    Flight: array[0..2] of TBallFlight;
+    RollStart, RollX, RollDuration: Double;
+  end;
+
+var
+  Motion: TBallMotion;
+
+function BuildBallMotion: TBallMotion;
+var
+  I: Integer;
+  X, Y, VX, ImpactVY, ReboundVY, Span, Time, Sine, Cosine: Double;
+begin
+  // 座標は px、速度は px/s。出口の正面から右下へ初速を与える。
+  X := LAUNCH_X;
+  Y := LAUNCH_Y;
+  SinCos(DRUM_RELEASE_ANGLE, Sine, Cosine);
+  RotateDrumPoint(X, Y, Sine, Cosine);
+  Result.Flight[0].StartTime := 0;
+  Result.Flight[0].X := X;
+  Result.Flight[0].Y := Y;
+  Result.Flight[0].VX := LAUNCH_VX;
+  Result.Flight[0].VY := LAUNCH_VY;
+  ImpactVY := Sqrt(Sqr(LAUNCH_VY) + 2 * GRAVITY * (TRAY_BALL_Y - Y));
+  Time := (ImpactVY - LAUNCH_VY) / GRAVITY;
+  VX := LAUNCH_VX;
+  X := X + VX * Time;
+
+  for I := 1 to High(Result.Flight) do
+  begin
+    // 法線方向の反発で跳ね、衝突時の摩擦で右向きの速度を落とす。
+    ReboundVY := RESTITUTION * ImpactVY;
+    VX := VX - IMPACT_FRICTION * (ImpactVY + ReboundVY);
+    Result.Flight[I].StartTime := Time;
+    Result.Flight[I].X := X;
+    Result.Flight[I].Y := TRAY_BALL_Y;
+    Result.Flight[I].VX := VX;
+    Result.Flight[I].VY := -ReboundVY;
+    Span := 2 * ReboundVY / GRAVITY;
+    X := X + VX * Span;
+    Time := Time + Span;
+    ImpactVY := ReboundVY;
+  end;
+
+  // 次の反発は1画素に満たないため、接地後は一定の転がり抵抗で静止まで進める。
+  VX := VX - IMPACT_FRICTION * ImpactVY;
+  Result.RollStart := Time;
+  Result.RollX := X;
+  Result.RollDuration := 2 * (TRAY_BALL_X - X) / VX;
+end;
 
 function ParseGrades(const Text: string; GradeCount: Integer): TArray<Byte>;
 var
@@ -109,22 +169,24 @@ end;
 
 procedure TGaraponTimeline.SetTiming(TurnSeconds, PauseSeconds: Double; TurnCount: Integer);
 const
-  MaxLead = 0.25;
-  MaxMouthTime = 0.08;
-  MaxExitAngle = 26 * Pi / 180;
+  PushArcLimit = 18 * Pi / 180;
 begin
   Turns := TurnCount;
   SpinTime := TurnSeconds * Turns;
   FRampIn := Min(0.16, SpinTime * 0.17);
-  FRampOut := Min(0.50, SpinTime * 0.33);
-  FTravelTime := SpinTime - (FRampIn + FRampOut) / 2;
-  // 排出口が受け皿へ向き、胴にまだ回転量が残る位置で玉を押し出す。
-  ReleaseLead := Min(Min(MaxLead, FRampOut),
-    Sqrt(2 * FRampOut * FTravelTime * MaxExitAngle / (2 * Pi * Turns)));
+  FStopAngle := DRUM_IDLE_ANGLE + 2 * Pi * Turns;
+  // 加速と減速の平均角速度は等速区間の半分。指定秒数で整数回転するように解く。
+  FCruiseSpeed := (2 * Pi * Turns + BRAKE_ARC) / (SpinTime - FRampIn / 2);
+  FBrakeTime := 2 * BRAKE_ARC / FCruiseSpeed;
+  // 速い設定でも押し出しは排出口が右下を向く範囲に収める。
+  MouthTime := Min(0.04, PushArcLimit / FCruiseSpeed);
+  ReleaseLead := MouthTime + FBrakeTime;
   ReleaseTime := SpinTime - ReleaseLead;
-  MouthTime := Min(MaxMouthTime, ReleaseLead * 0.5);
-  FDepartureAngle := AngleAt(ReleaseTime + MouthTime);
-  CycleTime := ReleaseTime + SETTLE_TIME + PauseSeconds;
+  LandingAge := MouthTime + Motion.Flight[1].StartTime;
+  ReboundAge := MouthTime + Motion.Flight[2].StartTime;
+  RollingAge := MouthTime + Motion.RollStart;
+  SettledAge := RollingAge + Motion.RollDuration;
+  CycleTime := Max(SpinTime, ReleaseTime + SettledAge) + PauseSeconds;
 end;
 
 function TGaraponTimeline.Locate(Seconds: Double; out DrawIndex: Integer;
@@ -145,22 +207,24 @@ begin
   end;
   DrawIndex := Trunc((Elapsed + 1E-9) / CycleTime);
   Age := Elapsed - DrawIndex * CycleTime - ReleaseTime;
-  if Abs(Age) < 1E-9 then Age := 0;
+  if Abs(Age) < 1E-9 then Age := 0
+  else if Abs(Age - MouthTime) < 1E-9 then Age := MouthTime;
   Result := True;
 end;
 
 function TGaraponTimeline.AngleAt(Elapsed: Double): Double;
 var
-  Travel, T: Double;
+  T, Remaining: Double;
 begin
   T := EnsureRange(Elapsed, 0.0, SpinTime);
+  Remaining := SpinTime - T;
   if T < FRampIn then
-    Travel := Sqr(T) / (2 * FRampIn)
-  else if T > SpinTime - FRampOut then
-    Travel := FTravelTime - Sqr(SpinTime - T) / (2 * FRampOut)
+    Result := DRUM_IDLE_ANGLE + FCruiseSpeed * Sqr(T) / (2 * FRampIn)
+  else if Remaining < FBrakeTime then
+    // 玉が完全に離れた瞬間から速度を下げる。角速度は境界で連続する。
+    Result := FStopAngle - BRAKE_ARC * Sqr(Remaining / FBrakeTime)
   else
-    Travel := T - FRampIn / 2;
-  Result := Travel * (2 * Pi * Turns) / FTravelTime;
+    Result := DRUM_IDLE_ANGLE + FCruiseSpeed * (T - FRampIn / 2);
 end;
 
 function Linear(A, B, U: Double): Double; inline;
@@ -178,28 +242,7 @@ begin
   Y := DRUM_Y + DX * Sine + DY * Cosine;
 end;
 
-function SmoothProgress(T: Double): Double; inline;
-begin
-  T := EnsureRange(T, 0.0, 1.0);
-  Result := T * T * (3 - 2 * T);
-end;
-
-function TrayFocus(const Timeline: TGaraponTimeline; DrawIndex: Integer; Age: Double): Double;
-var
-  Approach, ReturnEnd, ReturnStart: Double;
-begin
-  Approach := Min(0.30, Timeline.ReleaseTime);
-  // 早い段階の排出口を画面上端に収め、玉が離れたところで寄り切る。
-  Result := SmoothProgress((Age + Approach) / (Approach + Timeline.MouthTime));
-  if DrawIndex = High(Timeline.Grades) then Exit;
-  // 次の回転までに全景へ戻す。待ちが0秒なら玉が転がる終盤に戻り始める。
-  ReturnEnd := Min(SETTLE_TIME + 0.55, Timeline.CycleTime - Timeline.ReleaseTime);
-  ReturnStart := Max(ROLL_TIME + 0.08, ReturnEnd - 0.30);
-  if Age > ReturnStart then
-    Result := 1 - SmoothProgress((Age - ReturnStart) / (ReturnEnd - ReturnStart));
-end;
-
-function ContactTime(Slot: Integer): Double;
+function TGaraponTimeline.ContactAge(Slot: Integer): Double;
 var
   RestGap, B, Compressed, ContactX: Double;
 begin
@@ -208,16 +251,16 @@ begin
   B := BALL_DIAMETER + RestGap;
   Compressed := (2 * RestGap) / (B + Sqrt(Sqr(B) + 4 * BALL_GAP * RestGap));
   ContactX := CONTACT_X + Compressed * BALL_DIAMETER;
-  Result := Linear(ROLL_TIME, SETTLE_TIME,
-    ArcCos(1 - 2 * (ContactX - ROLL_X) / (TRAY_BALL_X - ROLL_X)) / Pi);
+  Result := SettledAge - Motion.RollDuration * Sqrt((TRAY_BALL_X - ContactX) /
+    (TRAY_BALL_X - Motion.RollX));
 end;
 
 procedure PlaceAtOutlet(var Ball: TGaraponBall; Progress, Angle: Double);
 var
   Sine, Cosine: Double;
 begin
-  Ball.X := Linear(EXIT_X - 5, EXIT_X + 21, Progress);
-  Ball.Y := Linear(EXIT_Y - 3, EXIT_Y + 11, Progress);
+  Ball.X := Linear(EXIT_X - 5, LAUNCH_X, Progress);
+  Ball.Y := Linear(EXIT_Y - 3, LAUNCH_Y, Progress);
   SinCos(Angle, Sine, Cosine);
   RotateDrumPoint(Ball.X, Ball.Y, Sine, Cosine);
 end;
@@ -226,66 +269,61 @@ procedure MoveIncoming(const Timeline: TGaraponTimeline; var Ball: TGaraponBall;
   Age, Angle: Double);
 var
   T: Double;
+  Phase: Integer;
+  Flight: TBallFlight;
 begin
   if Age < Timeline.MouthTime then
-    PlaceAtOutlet(Ball, Age / Timeline.MouthTime, Angle)
-  else if Age < LAND_TIME then
   begin
-    // 離れた位置と落下先を結び、その時々の胴の角度からは独立させる。
-    PlaceAtOutlet(Ball, 1, Timeline.FDepartureAngle);
-    T := (Age - Timeline.MouthTime) / (LAND_TIME - Timeline.MouthTime);
-    Ball.X := Linear(Ball.X, LAND_X, T);
-    Ball.Y := Linear(Ball.Y, TRAY_BALL_Y, T * (0.6 + 0.4 * T));
-  end
-  else if Age < BOUNCE_TIME then
-  begin
-    T := (Age - LAND_TIME) / (BOUNCE_TIME - LAND_TIME);
-    Ball.X := Linear(LAND_X, 506, T);
-    Ball.Y := TRAY_BALL_Y - 46 * T * (1 - T);
-  end
-  else if Age < ROLL_TIME then
-  begin
-    T := (Age - BOUNCE_TIME) / (ROLL_TIME - BOUNCE_TIME);
-    Ball.X := Linear(506, ROLL_X, T);
-    Ball.Y := TRAY_BALL_Y - 11 * T * (1 - T);
-  end
-  else
-  begin
-    T := (Age - ROLL_TIME) / (SETTLE_TIME - ROLL_TIME);
-    Ball.X := Linear(ROLL_X, TRAY_BALL_X, (1 - Cos(Pi * T)) * 0.5);
-    Ball.Y := TRAY_BALL_Y;
+    PlaceAtOutlet(Ball, Age / Timeline.MouthTime, Angle);
+    Exit;
   end;
+  if Age >= Timeline.RollingAge then
+  begin
+    T := (Age - Timeline.RollingAge) / Motion.RollDuration;
+    Ball.X := Linear(Motion.RollX, TRAY_BALL_X, T * (2 - T));
+    Ball.Y := TRAY_BALL_Y;
+    Exit;
+  end;
+  T := Age - Timeline.MouthTime;
+  Phase := High(Motion.Flight);
+  while (Phase > 0) and (T < Motion.Flight[Phase].StartTime) do Dec(Phase);
+  Flight := Motion.Flight[Phase];
+  T := T - Flight.StartTime;
+  Ball.X := Flight.X + Flight.VX * T;
+  Ball.Y := Min(TRAY_BALL_Y, Flight.Y + (Flight.VY + 0.5 * GRAVITY * T) * T);
 end;
 
-function EvaluateFrame(const Timeline: TGaraponTimeline; Seconds: Double;
-  FocusTray: Boolean): TGaraponFrame;
+function EvaluateFrame(const Timeline: TGaraponTimeline; Seconds: Double): TGaraponFrame;
 var
   DrawIndex, Completed, I: Integer;
   Age, Push, Compression: Double;
 begin
   Result := Default(TGaraponFrame);
-  if Timeline.Locate(Seconds, DrawIndex, Age) then
+  Result.Angle := DRUM_IDLE_ANGLE;
+  Result.ActiveDraw := Timeline.Locate(Seconds, DrawIndex, Age);
+  Result.DrawIndex := DrawIndex;
+  Result.Age := Age;
+  Result.SinceLanding := Age - Timeline.LandingAge;
+  if Result.ActiveDraw then
   begin
-    if FocusTray then Result.Focus := TrayFocus(Timeline, DrawIndex, Age);
     if Age < Timeline.ReleaseLead - 1E-9 then
       Result.Angle := Timeline.AngleAt(Age + Timeline.ReleaseTime);
-    if (Age >= 0) and (Age < SETTLE_TIME) then
+    if (Age >= 0) and (Age < Timeline.SettledAge) then
     begin
       Result.Flying := True;
       Result.AtMouth := Age < Timeline.MouthTime;
       Result.Incoming.Grade := Timeline.Grades[DrawIndex];
       MoveIncoming(Timeline, Result.Incoming, Age, Result.Angle);
     end
-    else if Age >= SETTLE_TIME then Inc(DrawIndex);
-  end
-  else if FocusTray and (DrawIndex > 0) then Result.Focus := 1;
+    else if Age >= Timeline.SettledAge then Inc(DrawIndex);
+  end;
   Completed := Max(0, DrawIndex);
   Result.Count := Min(Completed, MAX_TRAY_BALLS);
   Push := 0;
   Compression := 0;
-  if Result.Flying and (Age >= LAND_TIME) then
+  if Result.Flying and (Age >= Timeline.LandingAge) then
   begin
-    // 接地時点で最古球を外す。先頭から順に隙間が詰まり、最後に1枠分右へ揃う。
+    // 接地時に右端の最古球を外す。左から順に接触が伝わり、古い玉が右に残る。
     Result.Count := Min(Result.Count, MAX_TRAY_BALLS - 1);
     if Result.Incoming.X > CONTACT_X then
     begin
@@ -301,5 +339,8 @@ begin
     Result.Tray[I].Y := TRAY_BALL_Y;
   end;
 end;
+
+initialization
+  Motion := BuildBallMotion;
 
 end.

@@ -20,14 +20,21 @@ type
     FPixels: TGaraponPixels;
     procedure Put(X, Y: Integer; const Pixel: TPIXEL_RGBA); inline;
   public
+    // 正の画像寸法を受け取り、サーフェスが所有する透明なバッファを確保する。
     constructor Create(Width, Height: Integer);
+    // 同じ寸法の画像から画素だけを複製する。参照元の所有権は呼出側に残る。
     procedure CopyFrom(Source: TGaraponSurface);
+    // 確保済みの画素を透明に戻す。
     procedure Clear;
+    // 画像内の画素にRGBと被覆率（0..1）を source-over 合成する。
     procedure Blend(X, Y: Integer; Color: Cardinal; Alpha: Double); inline;
+    // 画素座標で指定された凸多角形、楕円、丸端の線をサーフェスへ描く。
     procedure Polygon(const Points: array of TPointF; const Paint: TPaint);
     procedure Ellipse(CX, CY, RX, RY: Double; const Paint: TPaint; Opacity: Double = 1);
     procedure Stroke(const A, B: TPointF; Radius: Double; const Paint: TPaint);
+    // 元画像の左上を指定位置に置く。元のサーフェスは呼出側が所有する。
     procedure Blit(Source: TGaraponSurface; Left, Top: Integer);
+    // 元画像の中央を CX,CY に置き、ラジアンで時計回りに回転して合成する。
     procedure Rotated(Source: TGaraponSurface; CX, CY, Radius, Angle: Double);
     // 非乗算RGBAを呼出側所有の配列へ書き出す。
     procedure ExportPixels(var Pixels: TGaraponPixels);
@@ -35,8 +42,10 @@ type
     procedure ExportView(var Pixels: TGaraponPixels; CenterX, CenterY, Step: Double);
   end;
 
+// 0xRRGGBB の単色または上下2色から描画色を作る。Grain は木目の有無。
 function Solid(Color: Cardinal): TPaint; inline;
 function Gradient(Top, Bottom: Cardinal; Grain: Boolean = False): TPaint; inline;
+// U は B の割合。Tint は負の値で影色、正の値で暖色の明部へ寄せる。
 function MixColor(A, B: Cardinal; U: Double): Cardinal; inline;
 function Tint(Color: Cardinal; Amount: Double): Cardinal; inline;
 

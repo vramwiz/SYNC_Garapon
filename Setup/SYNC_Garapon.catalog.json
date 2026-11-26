@@ -1,12 +1,12 @@
 [
     {
-        "id":  "VRAMWIZ.SYNC_WeatherFX",
-        "name":  "天気演出",
+        "id":  "VRAMWIZ.SYNC_Garapon",
+        "name":  "福引き演出",
         "type":  "フィルタプラグイン",
-        "summary":  "空・雲・雨・雪などを組み合わせ、時刻や風で変わる天気を描画",
-        "description":  "https://raw.githubusercontent.com/vramwiz/SYNC_WeatherFX/refs/heads/main/README.md",
+        "summary":  "ガラポンで指定順に玉を出し、効果音とカメラ演出を生成",
+        "description":  "https://raw.githubusercontent.com/vramwiz/SYNC_Garapon/refs/heads/main/README.md",
         "author":  "VRAMの魔術師",
-        "repoURL":  "https://github.com/vramwiz/SYNC_WeatherFX/",
+        "repoURL":  "https://github.com/vramwiz/SYNC_Garapon/",
         "licenses":  [
                          {
                              "type":  "GPL-3.0",
@@ -21,22 +21,26 @@
                          }
                      ],
         "tags":  [
-          "天気",
-          "空"
-        ],
+                     "アニメーション",
+                     "エフェクト"
+                 ],
         "dependencies":  [
 
                          ],
         "images":  [
-
+                       {
+                           "infoImg":  [
+                                           "https://raw.githubusercontent.com/vramwiz/SYNC_Garapon/refs/tags/v1.0.0/Sample/garapon.png"
+                                       ]
+                       }
                    ],
         "installer":  {
                           "source":  {
                                          "direct":  null,
                                          "github":  {
                                                         "owner":  "vramwiz",
-                                                        "repo":  "SYNC_WeatherFX",
-                                                        "pattern":  "^SYNC_WeatherFX\\.zip$"
+                                                        "repo":  "SYNC_Garapon",
+                                                        "pattern":  "^SYNC_Garapon\\.zip$"
                                                     }
                                      },
                           "install":  [
@@ -48,41 +52,25 @@
                                           },
                                           {
                                               "action":  "copy",
-                                              "from":  "{tmp}/SYNC_WeatherFX",
-                                              "to":  "{pluginsDir}/SYNC_WeatherFX"
+                                              "from":  "{tmp}/SYNC_Garapon",
+                                              "to":  "{pluginsDir}/SYNC_Garapon"
                                           }
                                       ],
                           "uninstall":  [
                                             {
                                                 "action":  "delete",
-                                                "path":  "{pluginsDir}/SYNC_WeatherFX/SYNC_WeatherFX.auf2"
-                                            },
-                                            {
-                                                "action":  "delete",
-                                                "path":  "{pluginsDir}/SYNC_WeatherFX/README.md"
-                                            },
-                                            {
-                                                "action":  "delete",
-                                                "path":  "{pluginsDir}/SYNC_WeatherFX/LICENSE"
-                                            },
-                                            {
-                                                "action":  "delete",
-                                                "path":  "{pluginsDir}/SYNC_WeatherFX/THIRD_PARTY_NOTICES.md"
-                                            },
-                                            {
-                                                "action":  "delete",
-                                                "path":  "{pluginsDir}/SYNC_WeatherFX/ThirdParty/LICENSE.AviUtl2-SDK.txt"
+                                                "path":  "{pluginsDir}/SYNC_Garapon"
                                             }
                                         ]
                       },
         "version":  [
                         {
                             "version":  "v1.0.0",
-                            "release_date":  "2026-11-18",
+                            "release_date":  "2026-11-27",
                             "file":  [
                                          {
-                                             "path":  "{pluginsDir}/SYNC_WeatherFX/SYNC_WeatherFX.auf2",
-                                             "XXH3_128":  "6f33ddf8313e55db886197cf7ae667d2"
+                                             "path":  "{pluginsDir}/SYNC_Garapon/SYNC_Garapon.auf2",
+                                             "XXH3_128":  "58b173acb9f64f6c7dd81ae65b58e497"
                                          }
                                      ]
                         }

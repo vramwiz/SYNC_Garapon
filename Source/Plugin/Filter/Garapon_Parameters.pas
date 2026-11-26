@@ -6,15 +6,17 @@
 
 interface
 
-uses Garapon_Timeline, Garapon_Renderer;
+uses Garapon_Timeline, Garapon_Renderer, Garapon_Camera;
 
 // DLL 所有の設定項目を表示順に登録する。
 procedure RegisterGaraponParameters;
-// ホストの現在値を複製する。文字列項目のポインターは保持しない。
+// ホストの設定値を検査し、抽選に必要な時刻と等級列を複製する。
 function ReadTimeline: TGaraponTimeline;
+// 描画用の部品色を 0xRRGGBB、音量を0..1に変換する。
 function ReadPalette: TGaraponPalette;
 function ReadVolume: Double;
-function ReadFocusTray: Boolean;
+// 登録済みの構図種別を返す。未知の値は全景として扱う。
+function ReadViewMode: TGaraponViewMode;
 
 implementation
 
@@ -39,11 +41,12 @@ const
   ColorNames: array[TGaraponPart] of PWideChar =
     ('抽選器本体', '本体の縁・装飾', '台座', 'ハンドル', '受け皿');
   DefaultPalette: TGaraponPalette = ($BC7D47, $9A602F, $845133, $AABBC9, $925933);
-  EFFECT_NONE = 0;
-  EFFECT_CLOSE_UP = 1;
-  EffectOptions: array[0..2] of TFILTER_ITEM_SELECT_ITEM = (
-    (Name: 'なし'; Value: EFFECT_NONE),
-    (Name: '玉と受け皿にズーム'; Value: EFFECT_CLOSE_UP),
+  EffectOptions: array[0..Ord(High(TGaraponViewMode)) + 1] of TFILTER_ITEM_SELECT_ITEM = (
+    (Name: 'なし'; Value: Ord(gvmWide)),
+    (Name: '玉と受け皿にズーム'; Value: Ord(gvmTrayZoom)),
+    (Name: '最後に受け皿アップ'; Value: Ord(gvmFinalTray)),
+    (Name: '玉を追う'; Value: Ord(gvmFollowBall)),
+    (Name: '回転から受け皿へ'; Value: Ord(gvmDrumThenTray)),
     (Name: nil; Value: 0)
   );
 
@@ -66,7 +69,7 @@ var
 begin
   AddString(ResultsItem, '抽選結果', '5,5,3,5,1,2');
   RegisterTrack(tiGrades);
-  AddSelect(EffectItem, '演出', EFFECT_NONE, @EffectOptions[0]);
+  AddSelect(EffectItem, '演出', Ord(gvmWide), @EffectOptions[0]);
   AddGroup(TimeGroup, '時間設定', 1);
   RegisterTrack(tiStart);
   RegisterTrack(tiTurnTime);
@@ -112,9 +115,14 @@ begin
   Result := ReadTrack(tiVolume) / 100;
 end;
 
-function ReadFocusTray: Boolean;
+function ReadViewMode: TGaraponViewMode;
+var
+  Value: Integer;
 begin
-  Result := EffectItem.Value = EFFECT_CLOSE_UP;
+  Value := EffectItem.Value;
+  if (Value < Ord(Low(TGaraponViewMode))) or (Value > Ord(High(TGaraponViewMode))) then
+    Exit(gvmWide);
+  Result := TGaraponViewMode(Value);
 end;
 
 end.
