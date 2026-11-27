@@ -3,7 +3,7 @@
         "id":  "VRAMWIZ.SYNC_Garapon",
         "name":  "福引き演出",
         "type":  "フィルタプラグイン",
-        "summary":  "ガラポンで指定順に玉を出し、効果音とカメラ演出を生成",
+        "summary":  "ガラポンで指定順に玉を出す福引き演出",
         "description":  "https://raw.githubusercontent.com/vramwiz/SYNC_Garapon/refs/heads/main/README.md",
         "author":  "VRAMの魔術師",
         "repoURL":  "https://github.com/vramwiz/SYNC_Garapon/",
@@ -30,7 +30,7 @@
         "images":  [
                        {
                            "infoImg":  [
-                                           "https://raw.githubusercontent.com/vramwiz/SYNC_Garapon/refs/tags/v1.0.0/Sample/garapon.png"
+                                           "https://raw.githubusercontent.com/vramwiz/SYNC_Garapon/refs/heads/main/Sample/garapon.png"
                                        ]
                        }
                    ],
@@ -70,7 +70,7 @@
                             "file":  [
                                          {
                                              "path":  "{pluginsDir}/SYNC_Garapon/SYNC_Garapon.auf2",
-                                             "XXH3_128":  "58b173acb9f64f6c7dd81ae65b58e497"
+                                             "XXH3_128":  "05a8b73595120b4e1ed1937dc5ae731e"
                                          }
                                      ]
                         }

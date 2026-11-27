@@ -1,4 +1,4 @@
-﻿# SYNC_Garapon 作業ノート
+# SYNC_Garapon 作業ノート
 
 ## プロジェクトの前提
 
@@ -38,11 +38,11 @@ cmd /c 'call "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\rsvars.bat" && 
 ## ソース配置
 
 - `SYNC_Garapon.dpr` は DLL の初期化・終了・最低対応バージョン・エクスポートを担当する。
-- `Source/Plugin/Filter` はオブジェクト登録、ホストとの画像・音声入出力、設定項目を担当する。
-- `Source/Common/Garapon_Timeline.pas` は抽選結果の解析、回転角、玉の位置と衝突時刻を求める。映像はオブジェクト内経過秒、音声はオブジェクト内サンプル位置から同じタイムラインを評価する。
+- `Source/Plugin/Filter` はオブジェクト登録、ホストへの画像出力、設定項目を担当する。
+- `Source/Common/Garapon_Timeline.pas` は抽選結果の解析、回転角、玉の位置と衝突時刻を求める。オブジェクト内の経過秒からタイムラインを評価する。
 - `Source/Common/Garapon_Camera.pas` は各演出の表示範囲を決める。排出・落下・衝突時刻はタイムラインと共有する。
-- `Source/Common/Garapon_Raster.pas` は RGBA サーフェスを扱う。 `Garapon_Renderer.pas` は配色に応じて胴・台座・受け皿を描き、フレームごとに回転と玉を合成する。 `Garapon_Audio.pas` は各動作に対応する PCM を生成する。
-- `Source/Lib` の共通登録処理は WeatherFX から継承した。SDK 型は音声用 ABI を追加した。[AviUtl ExEdit2 Plugin SDK のヘッダー](https://github.com/aviutl2/aviutl2_sdk_mirror/blob/main/include/aviutl2_sdk/filter2.h)
+- `Source/Common/Garapon_Raster.pas` は RGBA サーフェスを扱う。 `Garapon_Renderer.pas` は配色に応じて胴・台座・受け皿を描き、フレームごとに回転と玉を合成する。
+- `Source/Lib` の共通登録処理は WeatherFX から継承した。SDK のプラグインテーブルには音声コールバック欄があり、このプラグインは nil を設定する。[AviUtl ExEdit2 Plugin SDK のヘッダー](https://github.com/aviutl2/aviutl2_sdk_mirror/blob/main/include/aviutl2_sdk/filter2.h)
 
 ## コメント・分割・文字コード
 
@@ -59,7 +59,7 @@ cmd /c 'call "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\rsvars.bat" && 
 - 本体を検査する場合は同じ本番 AUF2 を読み込む。検査用の別プラグインは追加しない。
 - コピー元プロジェクト、ユーザーの AUP2、他のプラグインは変更しない。
 
-本番 AUF2 の映像・音声コールバックを検査する。 `-ImageDirectory` を指定するとシークや最終状態の検査画像も保存する。
+本番 AUF2 の映像出力、音声コールバック・音量項目の未登録を検査する。 `-ImageDirectory` を指定するとシークや最終状態の検査画像も保存する。
 
 ```powershell
 .\Tests\run_tests.ps1 -ImageDirectory Win64\Verification\Images
@@ -130,6 +130,12 @@ cmd /c 'call "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\rsvars.bat" && 
 - 本体固有処理は空行・行コメントを除いて1,458行。SDK・共通登録処理を含む本体は同じ集計で1,687行。最大ユニットは381行。
 - Win64 Debug / Release は警告0・エラー0。両構成の画像17枚と音声12秒分が完成時の出力に一致した。
 - `Setup/make_release_zip.bat` で配布 ZIP とカタログを作成した。ZIP 内の AUF2 は検証済み Release と同じで、XXH3-128 は `58b173acb9f64f6c7dd81ae65b58e497`。同梱 README はタグの表示例を参照する。
+
+2026-11-27 音声処理の削除と受け皿の簡略化
+
+- 音声コールバックと「効果音」「音量」の登録を削除した。受け皿は手前の下側だけを描き、玉の下端に重ねる。
+- 既定の配置先は起動中の AviUtl2 が使用していた。Win64 Debug / Release は MSBuild の -p:DCC_ExeOutput で Win64/Verification 以下に出力し、どちらも警告0・エラー0。音声設定の未登録、受け皿の透明部分と玉の重なりを本番 AUF2 で検査し、両構成の画像17枚が一致した。既定フォルダーにあった AUF2 も同じ画像17枚を出力した。
+- v1.0.0 の配布 ZIP とカタログは検証済み Release AUF2（1,709,056 バイト）から作成した。カタログの XXH3-128 は 05a8b73595120b4e1ed1937dc5ae731e。README の表示例も検査画像から更新した。
 
 ## AviUtl2カタログ登録時の共通ルール
 

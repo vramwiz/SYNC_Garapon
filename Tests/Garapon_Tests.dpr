@@ -4,7 +4,7 @@
 {$POINTERMATH ON}
 
 uses
-  System.SysUtils, System.Math, System.Diagnostics, System.Hash, Winapi.Windows,
+  System.SysUtils, System.Math, System.Diagnostics, Winapi.Windows,
   Vcl.Imaging.pngimage,
   AviUtl2FilterTypes in '..\Source\Lib\AviUtl2FilterTypes.pas',
   Garapon_Timeline in '..\Source\Common\Garapon_Timeline.pas',
@@ -16,7 +16,6 @@ type
   TUninitialize = procedure; cdecl;
   TGetTable = function: PFILTER_PLUGIN_TABLE; cdecl;
   TPixels = TArray<TPIXEL_RGBA>;
-  TSamples = TArray<Single>;
   PItem = ^TItem;
   TItem = record Kind, Name: PWideChar end;
   PItemList = ^TItemList;
@@ -26,12 +25,9 @@ type
 
 var
   Table: PFILTER_PLUGIN_TABLE;
-  Scene: TSCENE_INFO;
   Obj: TOBJECT_INFO;
   Video: TFILTER_PROC_VIDEO;
-  Audio: TFILTER_PROC_AUDIO;
   Frame: TPixels;
-  Stereo: array[0..1] of TSamples;
   W, H: Integer;
 
 procedure Check(Condition: Boolean; const Failure: string);
@@ -47,27 +43,12 @@ begin
   Move(Buffer^, Frame[0], Length(Frame) * SizeOf(TPIXEL_RGBA));
 end;
 
-procedure SetSamples(Buffer: System.PSingle; Channel: Integer); cdecl;
-begin
-  SetLength(Stereo[Channel], Obj.SampleNum);
-  Move(Buffer^, Stereo[Channel][0], Obj.SampleNum * SizeOf(Single));
-end;
-
 function Render(Seconds: Double): TPixels;
 begin
   Obj.Time := Seconds;
   Check(Table^.Func_Proc_Video(@Video) = 1, Format('Video callback failed at %.4f s', [Seconds]));
   Check((W = 780) and (H = 520), 'Wrong object image size');
   Result := Copy(Frame);
-end;
-
-function Sound(Index, Count: Integer): TSamples;
-begin
-  Obj.SampleIndex := Index;
-  Obj.SampleNum := Count;
-  Check(Table^.Func_Proc_Audio(@Audio) = 1, 'Audio callback failed');
-  Check(CompareMem(@Stereo[0][0], @Stereo[1][0], Count * SizeOf(Single)), 'Channels disagree');
-  Result := Copy(Stereo[0]);
 end;
 
 function SameFrame(const A, B: TPixels): Boolean;
@@ -118,15 +99,6 @@ begin
   finally
     PNG.Free;
   end;
-end;
-
-function Peak(const Samples: TSamples; StartTime, EndTime: Double): Double;
-var
-  I: Integer;
-begin
-  Result := 0;
-  for I := Round(StartTime * Scene.SampleRate) to Round(EndTime * Scene.SampleRate) - 1 do
-    Result := Max(Result, Abs(Samples[I]));
 end;
 
 function BallLumaSpan(const Pixels: TPixels; Slot: Integer): Integer;
@@ -388,36 +360,40 @@ const
     (gvmWide, gvmTrayZoom, gvmFinalTray, gvmFollowBall, gvmDrumThenTray);
 var
   ResultsItem: PFILTER_ITEM_STRING;
-  GradeCount, Volume, TurnTime, TurnCount: PFILTER_ITEM_TRACK;
+  GradeCount, TurnTime, TurnCount: PFILTER_ITEM_TRACK;
   Body, Handle: PFILTER_ITEM_COLOR;
   Effect: PFILTER_ITEM_SELECT;
   Start, Turning, Falling, FinalFrame, Mixed, Clean: TPixels;
   CloseMouth, CloseFalling, CloseFinal, AirborneWide, StoppedWide: TPixels;
   FollowShot, DrumShot, TrayShot, FinalTrayShot, EarlyWide, BeforeFinalZoom, FinalWide: TPixels;
   GoldGlint, SilverGlint, WhiteBall, GoldPreview, SilverPreview, MetalLineup: TPixels;
-  A, B, C, Muted: TSamples;
   ColorBefore: Byte;
-  I, FirstSample: Integer;
-  Timing, ContactTiming: TGaraponTimeline;
-  Mode: TGaraponViewMode;
-  FirstRelease, ContactStart, LastRelease, FinalZoomTime, GlintTime: Double;
-  Hash: THashSHA2;
+  I: Integer;
+  Timing: TGaraponTimeline;
+  FirstRelease, LastRelease, FinalZoomTime, GlintTime: Double;
   Clock: TStopwatch;
 begin
   Timing.SetTiming(1, 2, 3);
   FirstRelease := 1 + Timing.ReleaseTime;
   Check((Table^.Name = '福引き演出') and (Table^.Label_ = 'SYNC'), 'Registration name is incorrect');
-  Check(Table^.Flag = FILTER_FLAG_INPUT or FILTER_FLAG_VIDEO or FILTER_FLAG_AUDIO or
-    FILTER_FLAG_USERDATA, 'Registration is not a media object');
+  Check(Table^.Flag = FILTER_FLAG_INPUT or FILTER_FLAG_VIDEO or FILTER_FLAG_USERDATA,
+    'Registration is not a video-only media object');
+  Check(not Assigned(Table^.Func_Proc_Audio), 'Audio callback must be absent');
+  I := 0;
+  while PItemList(Table^.Items)^[I] <> nil do
+  begin
+    with PItem(PItemList(Table^.Items)^[I])^ do
+      Check((Name <> '効果音') and (Name <> '音量'), 'Audio setting is still registered');
+    Inc(I);
+  end;
   ResultsItem := Item('抽選結果', 'string');
   GradeCount := Item('等級数', 'track');
-  Volume := Item('音量', 'track');
   Body := Item('抽選器本体', 'color');
   Handle := Item('ハンドル', 'color');
   Effect := Item('演出', 'select');
-  Check((ResultsItem^.Value = DefaultResults) and (GradeCount^.Value = 5) and (Volume^.Value = 40),
+  Check((ResultsItem^.Value = DefaultResults) and (GradeCount^.Value = 5),
     'Incorrect default settings');
-  Check((GradeCount^.S = 5) and (GradeCount^.E = 10) and (Volume^.Step = 0.01), 'Invalid setting bounds');
+  Check((GradeCount^.S = 5) and (GradeCount^.E = 10), 'Invalid setting bounds');
   Check(PFILTER_ITEM_TRACK(Item('開始待ち時間', 'track'))^.Value = 1, 'Wrong initial wait');
   TurnTime := Item('1回転の時間', 'track');
   TurnCount := Item('回転数', 'track');
@@ -444,6 +420,12 @@ begin
     CompareMem(@Start[369 * W + 157], @StoppedWide[369 * W + 157], SizeOf(TPIXEL_RGBA)),
     'Rendered outlet did not return to the left-down position');
   Check(Start[0].A = 0, 'Background is not transparent');
+  Check((Start[430 * W + 600].A = 0) and (Start[447 * W + 600].A = 0) and
+    (Start[459 * W + 600].A = 255), 'The tray must show only its lower front');
+  I := 455 * W + Round(TRAY_BALL_X);
+  Check((FinalFrame[447 * W + Round(TRAY_BALL_X)].A = 255) and
+    CompareMem(@Start[I], @FinalFrame[I], SizeOf(TPIXEL_RGBA)),
+    'The final ball must be visible above the front and covered at its lower edge');
   Check(SameFrame(Start, Render(0.99)) and not SameFrame(Start, Turning), 'Start waiting or rotation failed');
   Check(SameFrame(Turning, Render(2.5)) and SameFrame(Falling, Render(FirstRelease + 0.27)),
     'Reverse seeking changed image');
@@ -512,7 +494,7 @@ begin
   SilverGlint := Render(GlintTime);
   ResultsItem^.Value := '10';
   WhiteBall := Render(GlintTime);
-  // 玉の輪郭の外で受け皿に重なる光だけを調べる。
+  // 玉の輪郭の外へ広がる着地の光を調べる。
   I := 430 * W + 502;
   Check((GoldGlint[I].R > WhiteBall[I].R + 8) and (SilverGlint[I].B > WhiteBall[I].B + 8),
     'Landing glint did not appear exclusively for the metallic balls');
@@ -558,46 +540,6 @@ begin
   ResultsItem^.Value := DefaultResults;
   Writeln('AUF2 image callbacks: transparent output, seek, invalid input, palette changes and final tray OK.');
 
-  A := Sound(0, Scene.SampleRate * 12);
-  Check((Peak(A, 0.0, 0.99) = 0) and (Peak(A, 1.2, 3.8) > 0.015), 'Rattle activity is misplaced');
-  Check((Peak(A, FirstRelease, FirstRelease + 0.07) > 0.03) and
-    (Peak(A, FirstRelease + Timing.LandingAge, FirstRelease + Timing.LandingAge + 0.07) > 0.06),
-    'Eject or ballistic impact missing');
-  Check(Peak(A, FirstRelease + Timing.SettledAge + 0.03, FirstRelease + Timing.SettledAge + 1.97) = 0,
-    'Post-draw waiting is not silent');
-  FirstSample := Round(FirstRelease * Scene.SampleRate);
-  // 2回の接触をガラガラ音と分けて検査できるよう、回転を短くして音量を比較する。
-  ContactTiming.SetTiming(0.22, 2, 1);
-  TurnTime^.Value := 0.22;
-  TurnCount^.Value := 1;
-  ContactStart := 1 + ContactTiming.ReleaseTime + ContactTiming.ContactAge(0) + 0.006;
-  B := Sound(Round(ContactStart * Scene.SampleRate), Round(0.025 * Scene.SampleRate));
-  C := Sound(Round((ContactStart + ContactTiming.CycleTime) * Scene.SampleRate), Length(B));
-  Check((Peak(B, 0, 0.025) < 0.015) and (Peak(C, 0, 0.025) > 0.025),
-    'Contact with a previous ball did not produce sound');
-  TurnTime^.Value := 1;
-  TurnCount^.Value := 3;
-  Hash := THashSHA2.Create;
-  Hash.Update(A[0], Length(A) * SizeOf(Single));
-  Writeln('Default waveform SHA-256: ', Hash.HashAsString);
-  B := Sound(FirstSample, 30000);
-  Check(CompareMem(@A[FirstSample], @B[0], Length(B) * SizeOf(Single)),
-    'PCM changed after seeking to a different block boundary');
-  for Mode := gvmFollowBall to gvmFinalTray do
-  begin
-    Effect^.Value := Ord(Mode);
-    C := Sound(FirstSample, Length(B));
-    Check(CompareMem(@B[0], @C[0], Length(B) * SizeOf(Single)), 'Camera effect changed time or audio');
-  end;
-  Effect^.Value := Ord(gvmWide);
-  Volume^.Value := 100;
-  C := Sound(FirstSample, Length(B));
-  for I := 0 to High(B) do
-    Check(Abs(B[I] - 0.4 * C[I]) < 0.000001, 'Volume is not linear');
-  Volume^.Value := 0;
-  Muted := Sound(FirstSample, Length(B));
-  for I := 0 to High(Muted) do Check(Muted[I] = 0, 'Mute did not produce silence');
-  Writeln('AUF2 audio callbacks: channel data, timing, block independence, volume and mute OK.');
   Clock := TStopwatch.StartNew;
   for I := 0 to 119 do
   begin
@@ -630,8 +572,6 @@ begin
     Check(ParamCount >= 1, 'Pass the path to SYNC_Garapon.auf2.');
     Check((SizeOf(TFILTER_PROC_VIDEO) = 328) and
       (NativeUInt(@Video.UserData) - NativeUInt(@Video) = 280), 'Video ABI layout is incorrect');
-    Check((SizeOf(TFILTER_PROC_AUDIO) = 96) and
-      (NativeUInt(@Audio.UserData) - NativeUInt(@Audio) = 72), 'Audio ABI layout is incorrect');
     TestTimeline;
     TestBallMotion;
     TestCamera;
@@ -648,16 +588,10 @@ begin
         'Version negotiation failed');
       Table := GetTable;
       Check(Table <> nil, 'Missing registration table');
-      Scene.SampleRate := 48000;
-      Obj.ChannelNum := 2;
-      Video.Scene := @Scene;
       Video.Object_ := @Obj;
       Video.SetImageData := SetImage;
       Video.UserData := Table^.Func_Create(1);
       Check(Video.UserData <> nil, 'Instance allocation failed');
-      Audio.Scene := @Scene;
-      Audio.Object_ := @Obj;
-      Audio.SetSampleData := SetSamples;
       try
         TestPlugin(ParamStr(2));
       finally

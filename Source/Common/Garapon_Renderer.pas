@@ -207,13 +207,7 @@ begin
   Bolt(FBackdrop, P(157, 447), Base, 3.3);
   Bolt(FBackdrop, P(420, 447), Base, 3.3);
 
-  // 内側の底を球の接地面へ揃え、手前の縁だけ球の上へ合成する。
-  FBackdrop.Polygon([P(468, 415), P(479, 404), P(730, 404), P(743, 415),
-    P(734, 442), P(720, 453), P(491, 453), P(476, 442)],
-    Gradient(Tint(Tray, 0.38), Tint(Tray, -0.60)));
-  FBackdrop.Polygon([P(479, 416), P(488, 410), P(725, 410), P(734, 416),
-    P(729, 435), P(484, 435)], Gradient(Tint(Tray, -0.49), Tint(Tray, 0.19), True));
-  FBackdrop.Stroke(P(487, 407), P(726, 407), 1, Solid(Tint(Tray, 0.56)));
+  // 受け皿の手前の縁を玉の上に重ね、接地した玉の下端を隠す。
   FTrayLip.Polygon([PointF(1, 2), PointF(279, 2), PointF(272, 16), PointF(258, 26),
     PointF(23, 26), PointF(9, 16)], Gradient(Tint(Tray, 0.21), Tint(Tray, -0.64), True));
   FTrayLip.Stroke(PointF(5, 3), PointF(275, 3), 1.1, Solid(Tint(Tray, 0.55)));
@@ -320,9 +314,6 @@ begin
     NormalX := 0;
     NormalY := 0;
   end;
-  if Ball.Y > TRAY_BALL_Y - 15 then
-    FFrame.Ellipse(Ball.X + 0.8, TRAY_BALL_Y + Y_OFFSET + BALL_RADIUS - 1.1,
-      BALL_RADIUS * 1.03, 2.7, Solid($24160F), 0.13 + 0.22 * (Ball.Y - TRAY_BALL_Y + 15) / 15);
   for Y := Floor(YCenter - BALL_RADIUS - 1) to Ceil(YCenter + BALL_RADIUS) do
     for X := Floor(Ball.X - BALL_RADIUS - 1) to Ceil(Ball.X + BALL_RADIUS) do
     begin

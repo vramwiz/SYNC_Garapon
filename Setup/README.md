@@ -28,4 +28,4 @@ SYNC_Garapon/
     LICENSE.AviUtl2-SDK.txt
 ~~~
 
-同梱READMEはリポジトリのREADMEから生成し、画像は公開タグを参照します。GitHubのリリースには、ZIPとカタログJSONの両方を添付します。
+同梱READMEはリポジトリのREADMEから生成し、画像はリポジトリの main ブランチにある表示例を参照します。GitHubのリリースには、ZIPとカタログJSONの両方を添付します。

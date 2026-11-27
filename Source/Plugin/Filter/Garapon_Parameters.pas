@@ -12,9 +12,8 @@ uses Garapon_Timeline, Garapon_Renderer, Garapon_Camera;
 procedure RegisterGaraponParameters;
 // ホストの設定値を検査し、抽選に必要な時刻と等級列を複製する。
 function ReadTimeline: TGaraponTimeline;
-// 描画用の部品色を 0xRRGGBB、音量を0..1に変換する。
+// 描画用の部品色を 0xRRGGBB に変換する。
 function ReadPalette: TGaraponPalette;
-function ReadVolume: Double;
 // 登録済みの構図種別を返す。未知の値は全景として扱う。
 function ReadViewMode: TGaraponViewMode;
 
@@ -23,7 +22,7 @@ implementation
 uses System.Math, AviUtl2FilterTypes, PluginFilterTable;
 
 type
-  TTrackId = (tiGrades, tiStart, tiTurnTime, tiTurns, tiPause, tiVolume);
+  TTrackId = (tiGrades, tiStart, tiTurnTime, tiTurns, tiPause);
   TTrackDefinition = record
     Name: PWideChar;
     Initial, Lowest, Highest, Step: Double;
@@ -35,8 +34,7 @@ const
     (Name: '開始待ち時間'; Initial: 1; Lowest: 0; Highest: 600; Step: 0.01),
     (Name: '1回転の時間'; Initial: 1; Lowest: 0.01; Highest: 60; Step: 0.01),
     (Name: '回転数'; Initial: 3; Lowest: 1; Highest: 100; Step: 1),
-    (Name: '排出後待ち時間'; Initial: 2; Lowest: 0; Highest: 600; Step: 0.01),
-    (Name: '音量'; Initial: 40; Lowest: 0; Highest: 100; Step: 0.01)
+    (Name: '排出後待ち時間'; Initial: 2; Lowest: 0; Highest: 600; Step: 0.01)
   );
   ColorNames: array[TGaraponPart] of PWideChar =
     ('抽選器本体', '本体の縁・装飾', '台座', 'ハンドル', '受け皿');
@@ -55,7 +53,7 @@ var
   EffectItem: TFILTER_ITEM_SELECT;
   Tracks: array[TTrackId] of TFILTER_ITEM_TRACK;
   Colors: array[TGaraponPart] of TFILTER_ITEM_COLOR;
-  TimeGroup, SoundGroup, ColorGroup: TFILTER_ITEM_GROUP;
+  TimeGroup, ColorGroup: TFILTER_ITEM_GROUP;
 
 procedure RegisterTrack(Id: TTrackId);
 begin
@@ -75,8 +73,6 @@ begin
   RegisterTrack(tiTurnTime);
   RegisterTrack(tiTurns);
   RegisterTrack(tiPause);
-  AddGroup(SoundGroup, '効果音', 1);
-  RegisterTrack(tiVolume);
   AddGroup(ColorGroup, '抽選器の配色', 0);
   for Part := Low(TGaraponPart) to High(TGaraponPart) do
   begin
@@ -108,11 +104,6 @@ var
 begin
   for Part := Low(TGaraponPart) to High(TGaraponPart) do
     with Colors[Part] do Result[Part] := (Cardinal(R) shl 16) or (Cardinal(G) shl 8) or B;
-end;
-
-function ReadVolume: Double;
-begin
-  Result := ReadTrack(tiVolume) / 100;
 end;
 
 function ReadViewMode: TGaraponViewMode;

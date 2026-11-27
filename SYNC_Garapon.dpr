@@ -15,7 +15,6 @@ uses
   Garapon_Camera in 'Source\Common\Garapon_Camera.pas',
   Garapon_Raster in 'Source\Common\Garapon_Raster.pas',
   Garapon_Renderer in 'Source\Common\Garapon_Renderer.pas',
-  Garapon_Audio in 'Source\Common\Garapon_Audio.pas',
   Garapon_Parameters in 'Source\Plugin\Filter\Garapon_Parameters.pas',
   SYNC_Garapon_FilterPlugin in 'Source\Plugin\Filter\SYNC_Garapon_FilterPlugin.pas';
 

@@ -95,7 +95,6 @@
         <DCCReference Include="Source\Common\Garapon_Camera.pas"/>
         <DCCReference Include="Source\Common\Garapon_Raster.pas"/>
         <DCCReference Include="Source\Common\Garapon_Renderer.pas"/>
-        <DCCReference Include="Source\Common\Garapon_Audio.pas"/>
         <DCCReference Include="Source\Plugin\Filter\Garapon_Parameters.pas"/>
         <DCCReference Include="Source\Plugin\Filter\SYNC_Garapon_FilterPlugin.pas"/>
         <BuildConfiguration Include="Base">
