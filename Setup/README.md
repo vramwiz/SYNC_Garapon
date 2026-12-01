@@ -23,9 +23,7 @@ SYNC_Garapon/
   SYNC_Garapon.auf2
   README.md
   LICENSE
-  THIRD_PARTY_NOTICES.md
-  ThirdParty/
-    LICENSE.AviUtl2-SDK.txt
+  COMPONENT_NOTICES.md
 ~~~
 
 同梱READMEはリポジトリのREADMEから生成し、画像はリポジトリの main ブランチにある表示例を参照します。GitHubのリリースには、ZIPとカタログJSONの両方を添付します。

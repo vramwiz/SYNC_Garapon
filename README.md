@@ -49,4 +49,4 @@ AviUtl2 2.1.16 以降で利用できます。
 
 ## ライセンス
 
-ソースコードは [GPL-3.0-only](LICENSE) です。共通コードと SDK の著作権は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) に記載しています。
+ソースコードは [GPL-3.0-only](LICENSE) です。共通コードと SDK の著作権は [COMPONENT_NOTICES.md](COMPONENT_NOTICES.md) に記載しています。
