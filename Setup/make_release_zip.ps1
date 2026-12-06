@@ -16,6 +16,11 @@ if (-not (Test-Path -LiteralPath $pluginPath -PathType Leaf)) {
     throw "Release plugin not found: $pluginPath. Build the Win64 Release configuration first."
 }
 
+$spinSoundName = 'Garapon_Spin.wav'
+$spinSoundPath = Join-Path $ReleaseDirectory $spinSoundName
+$landingSoundName = 'Garapon_Landing.wav'
+$landingSoundPath = Join-Path $ReleaseDirectory $landingSoundName
+
 if (-not $XxhsumPath) {
     $XxhsumPath = Join-Path $projectDir 'Win64\Dependencies\xxHash-0.8.4\xxhsum.exe'
     if (-not (Test-Path -LiteralPath $XxhsumPath -PathType Leaf)) {
@@ -94,6 +99,8 @@ try {
 
     $packageFiles = [ordered]@{
         $pluginName = $tempPlugin
+        $spinSoundName = $spinSoundPath
+        $landingSoundName = $landingSoundPath
         'README.md' = $tempReadme
         'LICENSE' = Join-Path $projectDir 'LICENSE'
         'COMPONENT_NOTICES.md' = $tempNotices

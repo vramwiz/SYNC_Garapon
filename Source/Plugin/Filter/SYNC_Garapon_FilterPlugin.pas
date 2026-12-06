@@ -2,7 +2,7 @@
 
 // Copyright (c) 2026 VRAMの魔術師
 // SPDX-License-Identifier: GPL-3.0-only
-// 福引き演出をメディアオブジェクトとして登録し、映像をホストへ渡す。
+// 福引き演出をメディアオブジェクトとして登録し、映像と音声をホストへ渡す。
 
 interface
 
@@ -18,7 +18,7 @@ implementation
 
 uses
   System.SysUtils, System.SyncObjs, Winapi.Windows, PluginFilterTable,
-  Garapon_Timeline, Garapon_Camera, Garapon_Renderer, Garapon_Parameters;
+  Garapon_Timeline, Garapon_Camera, Garapon_Renderer, Garapon_Audio, Garapon_Parameters;
 
 type
   TGaraponSession = class
@@ -83,6 +83,17 @@ begin
   end;
 end;
 
+function GaraponAudio(Audio: PFILTER_PROC_AUDIO): Byte; cdecl;
+begin
+  Result := 0;
+  if (Audio = nil) or (Audio^.Object_ = nil) or not Assigned(Audio^.SetSampleData) then Exit;
+  try
+    Result := RenderGaraponAudio(Audio, ReadTimeline);
+  except
+    on E: Exception do OutputDebugString(PWideChar('SYNC_Garapon audio: ' + E.Message));
+  end;
+end;
+
 function CreateGarapon(EffectID: Int64): Pointer; cdecl;
 begin
   Result := nil;
@@ -106,9 +117,9 @@ function GetGaraponFilterTable: PFILTER_PLUGIN_TABLE;
 begin
   if not TableReady then
   begin
-    SetupPluginTable(FILTER_FLAG_VIDEO or FILTER_FLAG_INPUT or
-      FILTER_FLAG_USERDATA, '福引き演出', 'SYNC', '福引き演出 / SYNC_Garapon v1.0.0',
-      GaraponVideo, nil);
+    SetupPluginTable(FILTER_FLAG_VIDEO or FILTER_FLAG_AUDIO or FILTER_FLAG_INPUT or
+      FILTER_FLAG_USERDATA, '福引き演出', 'SYNC', '福引き演出 / SYNC_Garapon v1.0.1',
+      GaraponVideo, GaraponAudio);
     RegisterGaraponParameters;
     GetPluginTable^.Func_Create := CreateGarapon;
     GetPluginTable^.Func_Destroy := DestroyGarapon;

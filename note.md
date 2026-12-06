@@ -29,6 +29,7 @@ cmd /c 'call "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\rsvars.bat" && 
 
 - 出力先は Debug / Release 共通で `C:\ProgramData\aviutl2\Plugin\SYNC_Garapon\`。DLL を `SYNC_Garapon.auf2` へコピーし、成功後に DLL を削除する。Release では RSM も削除する。
 - イベントはコピー元の一行の `copy ... && del ...` を維持する。後続コマンドが `if` の条件内へ取り込まれる `&&if errorlevel ...` の連結へ戻さない。
+- `CopyGaraponSounds` が `Assets` の回転音・着地音 WAV を AUF2 の出力フォルダーへコピーする。
 - DCU は `Win64\Debug\DCU` / `Win64\Release\DCU`。AUF2 の更新時刻・サイズと、DLL / Release RSM が残っていないことを確認する。
 - デバッガーホストは両構成とも `D:\aviutl2_v2.1.16\aviutl2.exe`。
 - ユニット追加時は `.dpr` の `in` と `.dproj` の `DCCReference` を両方更新する。現在の検索パスは `Source\Common`、`Source\Lib`、`Source\Lib\FilterTable`、`Source\Plugin\Filter`。
@@ -42,7 +43,8 @@ cmd /c 'call "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\rsvars.bat" && 
 - `Source/Common/Garapon_Timeline.pas` は抽選結果の解析、回転角、玉の位置と衝突時刻を求める。オブジェクト内の経過秒からタイムラインを評価する。
 - `Source/Common/Garapon_Camera.pas` は各演出の表示範囲を決める。排出・落下・衝突時刻はタイムラインと共有する。
 - `Source/Common/Garapon_Raster.pas` は RGBA サーフェスを扱う。 `Garapon_Renderer.pas` は配色に応じて胴・台座・受け皿を描き、フレームごとに回転と玉を合成する。
-- `Source/Lib` の共通登録処理は WeatherFX から継承した。SDK のプラグインテーブルには音声コールバック欄があり、このプラグインは nil を設定する。[AviUtl ExEdit2 Plugin SDK のヘッダー](https://github.com/aviutl2/aviutl2_sdk_mirror/blob/main/include/aviutl2_sdk/filter2.h)
+- `Source/Common/Garapon_Audio.pas` は AUF2 と同じフォルダーの WAV を初期化時にロードする。描画と共通のタイムラインから回転音と着地音を再生する。
+- `Source/Lib` の共通登録処理は WeatherFX から継承した。映像と音声は既存の SDK コールバックを登録する。[AviUtl ExEdit2 Plugin SDK のヘッダー](https://github.com/aviutl2/aviutl2_sdk_mirror/blob/main/include/aviutl2_sdk/filter2.h)
 
 ## コメント・分割・文字コード
 
@@ -59,7 +61,7 @@ cmd /c 'call "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\rsvars.bat" && 
 - 本体を検査する場合は同じ本番 AUF2 を読み込む。検査用の別プラグインは追加しない。
 - コピー元プロジェクト、ユーザーの AUP2、他のプラグインは変更しない。
 
-本番 AUF2 の映像出力、音声コールバック・音量項目の未登録を検査する。 `-ImageDirectory` を指定するとシークや最終状態の検査画像も保存する。
+本番 AUF2 の映像と音声を検査する。`-ImageDirectory` を指定するとシークや最終状態の検査画像も保存する。音源が欠落・破損した場合は、その状態のフォルダーへ本番 AUF2 をコピーし、検査 EXE に AUF2 のパスと `--silent-audio` を渡す。
 
 ```powershell
 .\Tests\run_tests.ps1 -ImageDirectory Win64\Verification\Images
@@ -136,6 +138,35 @@ cmd /c 'call "C:\Program Files (x86)\Embarcadero\Studio\37.0\bin\rsvars.bat" && 
 - 音声コールバックと「効果音」「音量」の登録を削除した。受け皿は手前の下側だけを描き、玉の下端に重ねる。
 - 既定の配置先は起動中の AviUtl2 が使用していた。Win64 Debug / Release は MSBuild の -p:DCC_ExeOutput で Win64/Verification 以下に出力し、どちらも警告0・エラー0。音声設定の未登録、受け皿の透明部分と玉の重なりを本番 AUF2 で検査し、両構成の画像17枚が一致した。既定フォルダーにあった AUF2 も同じ画像17枚を出力した。
 - v1.0.0 の配布 ZIP とカタログは検証済み Release AUF2（1,709,056 バイト）から作成した。カタログの XXH3-128 は 05a8b73595120b4e1ed1937dc5ae731e。README の表示例も検査画像から更新した。
+
+2026-12-06 外部 WAV の回転音と着地音
+
+- 回転音は提供 MP3 の前寄りの区間を4層にずらし、再生速度と左右の音量を少し変えて、2.60秒のステレオループにした。継ぎ目をクロスフェードし、胴の加速・減速に音量を合わせる。
+- 着地音は受け皿の MP3 の3.841〜4.517秒を使用した。冒頭の小さな接触音と転がりを残し、静止前にフェードアウトする。玉が最初に受け皿に触れた時刻から1回だけ鳴らす。
+- 両音源は48 kHz、16-bit PCM の外部 WAV。`Garapon_Spin.wav` と `Garapon_Landing.wav` は AUF2 と同じフォルダーへ配置し、欠落・破損した音源は無音にする。
+- Win64 Debug / Release は警告0・エラー0。配置済み Release AUF2 は1,714,688バイト。接地・静止、回転のフェード、逆シーク、モノラル、44.1 kHz、欠落・破損時の無音を検査した。画像17枚は両構成と前の配置版で一致した。検証用 ZIP で AUF2 と WAV 2点の同梱を確認した。AviUtl2 上での試聴は未実施。
+
+2026-12-06 受け皿の打音を調整
+
+- 着地音の高い響きを抑えた。元 MP3 の3.302〜3.376秒の打音と3.958〜4.510秒の転がりを順につなぎ、打音のピッチを下げて中低域を補強した。転がりは小さく減衰させ、0.663秒のステレオ WAV にした。
+- AviUtl2 が配置済み AUF2 を読み込んでいたため、Win64 Debug / Release を `Win64/Verification/LandingTone` 以下に出力した。両構成とも警告0・エラー0。回転音の SHA-256 は作業前と一致し、新しい着地音 WAV を既定の配置先へ差し替えた。配置済み AUF2 で着地・転がりを検査し、検査画像17枚は前版と一致した。起動中の AviUtl2 には再起動後に反映される。
+
+2026-12-06 転がり部分の響きを調整
+
+- 着地 WAV の冒頭4,229サンプル（約0.088秒）は前版と一致し、転がり部分を調整した。転がりの1.25〜1.55 kHz帯は約20 dB、1.8 kHz以上は約24 dB低下し、220〜600 Hzの成分を補った。全体の長さは0.663秒。
+- AviUtl2 が配置先の AUF2 を読み込んでいたため、`Win64/Verification/RollingTone` 以下で Win64 Debug / Release を再ビルドした。両構成とも警告0・エラー0。着地 WAV を既定の場所へ差し替え、配置済み AUF2 で着地後の転がり再生を検査した。検査画像17枚は前版と一致した。
+
+2026-12-06 排出口の埋め込みと手前の金属製支え
+
+- 胴の縁に細い楕円の金属口を埋め込み、玉の押し出し位置と見切りを金属口に合わせた。離脱後は従来の落下位置とタイミングを使う。
+- 手前の固定軸受けから台座へ伸びる金属製の支えを追加した。胴、固定軸受け、回転クランクの順に合成し、脚の間と肉抜き穴から木部を見せる。
+- `Win64/Verification/DrumHardware` に Win64 Debug / Release を出力し、警告0・エラー0。両構成の検査画像17枚が一致した。全景と排出時の拡大を確認し、検査 EXE で回転中の支え、排出、音声を確認した。既定の場所に検証済みの Release AUF2（1,716,224バイト）を配置し、配置版も検査した。起動中の AviUtl2 には再起動後に反映される。
+
+2026-12-06 v1.0.1 配布
+
+- Win64 Debug / Release を `Win64/Verification/v1.0.1` にビルドした。警告0・エラー0で、両構成の検査画像17枚が一致した。確認した Release AUF2 を既定のフォルダーに配置した。
+- `Setup/make_release_zip.bat` で `Setup/SYNC_Garapon.zip` とカタログを更新した。展開した AUF2 を検査 EXE で読み込み、同梱の回転音・着地音と README を確認した。AUF2 の XXH3-128 は `12bde33b34c1566371b7d8788d623ab6`。
+- README の表示例を更新し、合成用の商店街背景へのリンクを追加した。
 
 ## AviUtl2カタログ登録時の共通ルール
 

@@ -13,12 +13,14 @@ type
   TGaraponPalette = array[TGaraponPart] of Cardinal;
   TGaraponRenderer = class
   private
-    FFace, FBackdrop, FStopped, FTrayLip, FFrame: TGaraponSurface;
+    FFace, FCrank, FSupport, FBackdrop, FStopped, FTrayLip, FFrame: TGaraponSurface;
     FPalette: TGaraponPalette;
     FReady: Boolean;
     FOutput: TGaraponPixels;
     procedure BuildDrum;
     procedure BuildBase;
+    procedure BuildSupport;
+    procedure DrawAssembly(Surface: TGaraponSurface; Angle: Double);
     procedure DrawBall(const Ball: TGaraponBall; GradeCount: Integer;
       ClipToMouth: Boolean; DrumAngle: Double = 0; SinceLanding: Double = -1);
   public
@@ -44,7 +46,13 @@ const
   Y_OFFSET = GARAPON_SCENE_Y_OFFSET;
   SPRITE_SIZE = 420;
   FACE_CENTER = SPRITE_SIZE div 2;
-  DRUM_REACH = 205;
+  DRUM_REACH = 171;
+  CRANK_SIZE = 256;
+  CRANK_REACH = 126;
+  SUPPORT_WIDTH = 144;
+  SUPPORT_LEFT = DRUM_X - SUPPORT_WIDTH div 2;
+  SUPPORT_TOP = 188;
+  SUPPORT_HEIGHT = 250;
   LIP_LEFT = 465;
   LIP_TOP = 431;
   PRIZE_COLORS: array[3..9] of Cardinal =
@@ -59,6 +67,11 @@ const
 function D(X, Y: Double): TPointF;
 begin
   Result := PointF(FACE_CENTER + X, FACE_CENTER + Y);
+end;
+
+function CrankPoint(X, Y: Double): TPointF;
+begin
+  Result := PointF(CRANK_SIZE div 2 + X, CRANK_SIZE div 2 + Y);
 end;
 
 function P(X, Y: Double): TPointF;
@@ -77,10 +90,29 @@ begin
     Solid(Tint(Color, -0.72)));
 end;
 
+procedure DrawOutletOval(Surface: TGaraponSurface; const Center: TPointF;
+  HalfWidth, HalfDepth: Double; const Paint: TPaint);
+var
+  Outline: array[0..15] of TPointF;
+  I: Integer;
+  Along, Across: Double;
+begin
+  // 斜面の接線方向を長軸にして、正面から見える縁だけを描く。
+  for I := Low(Outline) to High(Outline) do
+  begin
+    SinCos(I * 2 * Pi / Length(Outline), Across, Along);
+    Outline[I] := PointF(Center.X + EXIT_NORMAL_COMPONENT * (Across * HalfDepth - Along * HalfWidth),
+      Center.Y + EXIT_NORMAL_COMPONENT * (Across * HalfDepth + Along * HalfWidth));
+  end;
+  Surface.Polygon(Outline, Paint);
+end;
+
 constructor TGaraponRenderer.Create;
 begin
   inherited Create;
   FFace := TGaraponSurface.Create(SPRITE_SIZE, SPRITE_SIZE);
+  FCrank := TGaraponSurface.Create(CRANK_SIZE, CRANK_SIZE);
+  FSupport := TGaraponSurface.Create(SUPPORT_WIDTH, SUPPORT_HEIGHT);
   FBackdrop := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
   FStopped := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
   FTrayLip := TGaraponSurface.Create(281, 35);
@@ -93,6 +125,8 @@ begin
   FTrayLip.Free;
   FStopped.Free;
   FBackdrop.Free;
+  FSupport.Free;
+  FCrank.Free;
   FFace.Free;
   inherited;
 end;
@@ -108,6 +142,7 @@ var
   Center: TPointF;
 begin
   FFace.Clear;
+  FCrank.Clear;
   Body := FPalette[gpBody];
   Trim := FPalette[gpTrim];
   Grip := FPalette[gpHandle];
@@ -140,21 +175,11 @@ begin
     Bolt(FFace, Center, Brass, 3.2);
   end;
 
-  // 右下の排出口。奥の金具、木の導管、開口部の順に重ねる。
-  FFace.Polygon([D(119, 58), D(144, 53), D(162, 64), D(163, 84), D(150, 98),
-    D(126, 97), D(116, 83)], Gradient(Tint(Brass, 0.38), Tint(Trim, -0.66)));
-  Bolt(FFace, D(126, 70), Brass, 3);
-  Bolt(FFace, D(138, 90), Brass, 3);
+  // 木の斜面に埋め込んだ金属の開口。縁の外に導管を出さない。
   Center := D(EXIT_X - DRUM_X, EXIT_Y - DRUM_Y);
-  FFace.Stroke(D(143, 72), Center, 13, Solid(Tint(Trim, -0.74)));
-  FFace.Stroke(D(143, 71), PointF(Center.X, Center.Y - 1), 11,
-    Gradient(Tint(Trim, 0.52), Tint(Trim, -0.42)));
-  FFace.Stroke(D(146, 66), PointF(Center.X, Center.Y - 7), 2.1,
-    Gradient(Tint(Trim, 0.64), Tint(Trim, 0.05)));
-  FFace.Ellipse(Center.X + 1, Center.Y, 12.2, 13.3,
-    Gradient(Tint(Brass, 0.40), Tint(Trim, -0.64)));
-  FFace.Ellipse(Center.X + 2, Center.Y, 8.4, 9.7,
-    Gradient($1A0F0B, Tint(Trim, -0.68)));
+  DrawOutletOval(FFace, Center, 12.0, EXIT_RIM_DEPTH, Gradient($576068, $2B2B2C));
+  DrawOutletOval(FFace, Center, 10.8, 3.6, Gradient($A3A9AB, $62696B));
+  DrawOutletOval(FFace, Center, 8.8, 2.35, Gradient($191B1C, $3B3936));
 
   // クランクの反射帯を明るくして木の胴から浮かせる。
   FFace.Ellipse(FACE_CENTER, FACE_CENTER, 31, 31, Solid(Tint(Body, -0.56)));
@@ -165,19 +190,19 @@ begin
     SinCos(I * Pi / 2 + Pi / 4, UnitY, UnitX);
     Bolt(FFace, D(UnitX * 25, UnitY * 25), Brass, 2.3);
   end;
-  FFace.Stroke(D(1, 3), D(79, -50), 12, Solid(Tint(Body, -0.80)));
-  FFace.Stroke(D(0, 0), D(79, -53), 10, Solid(MetalShade));
-  FFace.Stroke(D(0, -1), D(79, -54), 8, Gradient(MetalLight, Grip));
-  FFace.Stroke(D(3, -5), D(76, -55), 2.7, Solid(MetalLight));
-  FFace.Stroke(D(7, 4), D(79, -44), 1.1, Solid(MixColor(Grip, MetalShade, 0.45)));
-  Bolt(FFace, D(0, 0), Grip, 5.6);
-  Center := D(84, -56);
-  FFace.Ellipse(Center.X + 2, Center.Y + 3, 21, 21, Solid(Tint(Body, -0.75)));
-  FFace.Ellipse(Center.X, Center.Y, 21, 21, Gradient(MetalLight, MetalShade));
-  FFace.Ellipse(Center.X - 0.7, Center.Y - 0.7, 17, 17, Gradient(MetalShade, Grip));
-  FFace.Ellipse(Center.X - 1, Center.Y - 2, 14.5, 14.5, Gradient(MetalLight, Grip));
-  FFace.Ellipse(Center.X - 3, Center.Y - 9, 9, 3.2, Solid(MetalLight), 0.84);
-  Bolt(FFace, Center, Grip, 4.1);
+  FCrank.Stroke(CrankPoint(1, 3), CrankPoint(79, -50), 12, Solid(Tint(Body, -0.80)));
+  FCrank.Stroke(CrankPoint(0, 0), CrankPoint(79, -53), 10, Solid(MetalShade));
+  FCrank.Stroke(CrankPoint(0, -1), CrankPoint(79, -54), 8, Gradient(MetalLight, Grip));
+  FCrank.Stroke(CrankPoint(3, -5), CrankPoint(76, -55), 2.7, Solid(MetalLight));
+  FCrank.Stroke(CrankPoint(7, 4), CrankPoint(79, -44), 1.1, Solid(MixColor(Grip, MetalShade, 0.45)));
+  Bolt(FCrank, CrankPoint(0, 0), Grip, 5.6);
+  Center := CrankPoint(84, -56);
+  FCrank.Ellipse(Center.X + 2, Center.Y + 3, 21, 21, Solid(Tint(Body, -0.75)));
+  FCrank.Ellipse(Center.X, Center.Y, 21, 21, Gradient(MetalLight, MetalShade));
+  FCrank.Ellipse(Center.X - 0.7, Center.Y - 0.7, 17, 17, Gradient(MetalShade, Grip));
+  FCrank.Ellipse(Center.X - 1, Center.Y - 2, 14.5, 14.5, Gradient(MetalLight, Grip));
+  FCrank.Ellipse(Center.X - 3, Center.Y - 9, 9, 3.2, Solid(MetalLight), 0.84);
+  Bolt(FCrank, Center, Grip, 4.1);
 end;
 
 procedure TGaraponRenderer.BuildBase;
@@ -212,6 +237,69 @@ begin
     PointF(23, 26), PointF(9, 16)], Gradient(Tint(Tray, 0.21), Tint(Tray, -0.64), True));
   FTrayLip.Stroke(PointF(5, 3), PointF(275, 3), 1.1, Solid(Tint(Tray, 0.55)));
   FTrayLip.Stroke(PointF(23, 19), PointF(258, 19), 0.85, Solid(Tint(Tray, -0.50)));
+end;
+
+procedure TGaraponRenderer.BuildSupport;
+const
+  CenterX = SUPPORT_WIDTH div 2;
+  PivotY = DRUM_Y - SUPPORT_TOP;
+  FootY = 246;
+  SlotCenters: array[0..2] of Integer = (78, 113, 148);
+var
+  X, Y, Slot: Integer;
+  Progress, Across, HalfWidth, Gap, SlotY, Edge, Bevel, Shine: Double;
+  Color: Cardinal;
+begin
+  FSupport.Clear;
+  FSupport.Ellipse(CenterX + 1, FootY + 1, 63, 2.8, Solid($241F1B), 0.42);
+
+  // 固定側の鋳物。細い胴から左右の脚へ広げ、脚の間と肉抜き穴から木目を見せる。
+  for Y := PivotY to FootY do
+  begin
+    Progress := EnsureRange((Y + 0.5 - 67) / (FootY - 67), 0.0, 1.0);
+    HalfWidth := 21 + 33 * Sqr(Progress);
+    Gap := 30 * Sqrt(Max(0.0, (Y + 0.5 - 180) / (FootY - 180)));
+    for Slot in SlotCenters do
+    begin
+      SlotY := Abs(Y + 0.5 - Slot) / 10;
+      if SlotY < 1 then Gap := 9 * (1 - SlotY);
+    end;
+    for X := Floor(CenterX - HalfWidth) to Ceil(CenterX + HalfWidth) do
+    begin
+      Across := X + 0.5 - CenterX;
+      Edge := HalfWidth - Abs(Across);
+      if Gap > 0 then Edge := Min(Edge, Abs(Across) - Gap);
+      if Edge <= -0.5 then Continue;
+      Bevel := EnsureRange(Edge / 3.1, 0.0, 1.0);
+      Shine := Exp(-18 * Sqr(Across / HalfWidth + 0.44));
+      Color := MixColor($9EAAAF, $D8DEDF, 0.60 * Shine);
+      Color := MixColor($4A565C, Color, Bevel);
+      FSupport.Blend(X, Y, Color, Edge + 0.5);
+    end;
+  end;
+
+  FSupport.Polygon([PointF(21, 234), PointF(37, 233), PointF(50, FootY - 3),
+    PointF(46, FootY + 1), PointF(14, FootY + 1), PointF(13, FootY - 4)],
+    Gradient($CFD5D6, $69757B));
+  FSupport.Polygon([PointF(107, 233), PointF(123, 234), PointF(131, FootY - 4),
+    PointF(130, FootY + 1), PointF(98, FootY + 1), PointF(94, FootY - 3)],
+    Gradient($B0B9BE, $5D686E));
+  Bolt(FSupport, PointF(27, FootY - 5), $B8C1C5, 2.6);
+  Bolt(FSupport, PointF(117, FootY - 5), $B8C1C5, 2.6);
+
+  FSupport.Ellipse(CenterX, PivotY + 1, 24, 23, Gradient($515D65, $353C42));
+  FSupport.Ellipse(CenterX - 0.5, PivotY, 22, 21, Gradient($DDE3E6, $87959C));
+  FSupport.Ellipse(CenterX, PivotY, 15, 15, Gradient($5E6A73, $B8C4C9));
+  FSupport.Ellipse(CenterX, PivotY, 10.5, 10.5, Gradient($C2CED1, $77878E));
+end;
+
+procedure TGaraponRenderer.DrawAssembly(Surface: TGaraponSurface; Angle: Double);
+begin
+  // 固定の軸受けは胴の手前。ハンドルは軸受けより手前を回る。
+  Surface.CopyFrom(FBackdrop);
+  Surface.Rotated(FFace, DRUM_X, DRUM_Y + Y_OFFSET, DRUM_REACH, Angle);
+  Surface.Blit(FSupport, SUPPORT_LEFT, SUPPORT_TOP + Y_OFFSET);
+  Surface.Rotated(FCrank, DRUM_X, DRUM_Y + Y_OFFSET, CRANK_REACH, Angle);
 end;
 
 function ReflectionBlend(Value: Double): Double; inline;
@@ -300,12 +388,13 @@ begin
   if ClipToMouth then
   begin
     SinCos(DrumAngle, Sine, Cosine);
-    MouthX := EXIT_X + 1;
+    MouthX := EXIT_X;
     MouthY := EXIT_Y;
     RotateDrumPoint(MouthX, MouthY, Sine, Cosine);
-    MouthY := MouthY + Y_OFFSET;
-    NormalX := 0.81 * Cosine - 0.58 * Sine;
-    NormalY := 0.81 * Sine + 0.58 * Cosine;
+    NormalX := EXIT_NORMAL_COMPONENT * (Cosine - Sine);
+    NormalY := EXIT_NORMAL_COMPONENT * (Sine + Cosine);
+    MouthX := MouthX + EXIT_RIM_DEPTH * NormalX;
+    MouthY := MouthY + EXIT_RIM_DEPTH * NormalY + Y_OFFSET;
   end
   else
   begin
@@ -350,16 +439,12 @@ begin
     FPalette := Palette;
     BuildDrum;
     BuildBase;
-    FStopped.CopyFrom(FBackdrop);
-    FStopped.Rotated(FFace, DRUM_X, DRUM_Y + Y_OFFSET, DRUM_REACH, DRUM_IDLE_ANGLE);
+    BuildSupport;
+    DrawAssembly(FStopped, DRUM_IDLE_ANGLE);
     FReady := True;
   end;
   if State.Angle = DRUM_IDLE_ANGLE then FFrame.CopyFrom(FStopped)
-  else
-  begin
-    FFrame.CopyFrom(FBackdrop);
-    FFrame.Rotated(FFace, DRUM_X, DRUM_Y + Y_OFFSET, DRUM_REACH, State.Angle);
-  end;
+  else DrawAssembly(FFrame, State.Angle);
   for I := State.Count - 1 downto 0 do DrawBall(State.Tray[I], GradeCount, False);
   if State.Flying then
     DrawBall(State.Incoming, GradeCount, State.AtMouth, State.Angle, State.SinceLanding);

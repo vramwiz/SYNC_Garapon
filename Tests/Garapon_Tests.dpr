@@ -16,6 +16,7 @@ type
   TUninitialize = procedure; cdecl;
   TGetTable = function: PFILTER_PLUGIN_TABLE; cdecl;
   TPixels = TArray<TPIXEL_RGBA>;
+  TChannels = array[0..1] of TArray<Single>;
   PItem = ^TItem;
   TItem = record Kind, Name: PWideChar end;
   PItemList = ^TItemList;
@@ -29,6 +30,7 @@ var
   Video: TFILTER_PROC_VIDEO;
   Frame: TPixels;
   W, H: Integer;
+  CapturedAudio: TChannels;
 
 procedure Check(Condition: Boolean; const Failure: string);
 begin
@@ -223,11 +225,14 @@ begin
   Check(Abs(PreviousAngle - (DRUM_IDLE_ANGLE + 6 * Pi)) < 0.01, 'Spin did not complete three revolutions');
   Check(Abs(FirstRelease - 3.44253) < 1E-5, 'Unexpected default release timing');
   Check(not EvaluateFrame(Timeline, FirstRelease - 0.001).Flying, 'Ball appeared before release');
-  State := EvaluateFrame(Timeline, FirstRelease + 0.03);
+  State := EvaluateFrame(Timeline, FirstRelease + Timeline.MouthTime * 0.25);
   Check(State.Flying and State.AtMouth and (State.Angle > 0), 'Ball did not release before the drum stopped');
   SinCos(-State.Angle, Sine, Cosine);
   RotateDrumPoint(State.Incoming.X, State.Incoming.Y, Sine, Cosine);
-  Check((State.Incoming.X > EXIT_X) and (Abs(State.Incoming.Y - EXIT_Y) < 10),
+  MouthX := State.Incoming.X - EXIT_X;
+  MouthY := State.Incoming.Y - EXIT_Y;
+  Check((Abs((MouthX + MouthY) * EXIT_NORMAL_COMPONENT - EXIT_RIM_DEPTH) < BALL_RADIUS / 2) and
+    (Abs((MouthY - MouthX) * EXIT_NORMAL_COMPONENT) < BALL_RADIUS),
     'Ball did not pass through the rotating outlet');
   State := EvaluateFrame(Timeline, FirstRelease + Timeline.MouthTime);
   Check(State.Flying and not State.AtMouth and (Abs(State.Angle - (DRUM_RELEASE_ANGLE + 6 * Pi)) < 1E-8),
@@ -239,8 +244,8 @@ begin
     if not (State.Flying and not State.AtMouth and (State.Angle > 0) and
       (State.Angle < DRUM_IDLE_ANGLE + 6 * Pi - Pi / 120)) then Continue;
     SinCos(State.Angle, Sine, Cosine);
-    MouthX := EXIT_X + 1;
-    MouthY := EXIT_Y;
+    MouthX := EXIT_X + EXIT_RIM_DEPTH * EXIT_NORMAL_COMPONENT;
+    MouthY := EXIT_Y + EXIT_RIM_DEPTH * EXIT_NORMAL_COMPONENT;
     RotateDrumPoint(MouthX, MouthY, Sine, Cosine);
     Check(Hypot(State.Incoming.X - MouthX, State.Incoming.Y - MouthY) > BALL_RADIUS + 13,
       'Airborne ball still intersects the outlet');
@@ -352,7 +357,138 @@ begin
   Writeln('Camera: legacy zoom, ball tracking, drum-to-tray cut and final-tray zoom OK.');
 end;
 
-procedure TestPlugin(const OutputDirectory: string);
+procedure SetSamples(Buffer: System.PSingle; Channel: Integer); cdecl;
+begin
+  Move(Buffer^, CapturedAudio[Channel][0], Length(CapturedAudio[Channel]) * SizeOf(Single));
+end;
+
+function RenderAudio(Start: Int64; Count, Rate: Integer; Channels: Integer = 2): TChannels;
+var
+  Scene: TSCENE_INFO;
+  AudioObject: TOBJECT_INFO;
+  Audio: TFILTER_PROC_AUDIO;
+  I: Integer;
+begin
+  Scene := Default(TSCENE_INFO);
+  Scene.SampleRate := Rate;
+  AudioObject := Default(TOBJECT_INFO);
+  AudioObject.SampleIndex := Start;
+  AudioObject.SampleNum := Count;
+  AudioObject.ChannelNum := Channels;
+  Audio := Default(TFILTER_PROC_AUDIO);
+  Audio.Scene := @Scene;
+  Audio.Object_ := @AudioObject;
+  Audio.SetSampleData := SetSamples;
+  Audio.UserData := Video.UserData;
+  for I := 0 to High(CapturedAudio) do SetLength(CapturedAudio[I], Count);
+  Check(Table^.Func_Proc_Audio(@Audio) = 1, 'Audio callback failed');
+  for I := 0 to High(Result) do Result[I] := Copy(CapturedAudio[I]);
+end;
+
+function Peak(const Samples: TArray<Single>): Single;
+var
+  Sample: Single;
+begin
+  Result := 0;
+  for Sample in Samples do
+  begin
+    Check(not IsNan(Sample) and not IsInfinite(Sample), 'Non-finite audio sample');
+    Result := Max(Result, Abs(Sample));
+  end;
+end;
+
+procedure TestAudio(ExpectSilent: Boolean);
+const
+  Rate = 48000;
+  Count = 4096;
+var
+  Original, Seeked, Other: TChannels;
+  ResultsItem: PFILTER_ITEM_STRING;
+  TurnTime, TurnCount: PFILTER_ITEM_TRACK;
+  Start, LastSpin, LandingStart, Settled: Int64;
+  I: Integer;
+  SpinPeak: Single;
+  Timing: TGaraponTimeline;
+begin
+  Timing.SetTiming(1, 2, 3);
+  ResultsItem := Item('抽選結果', 'string');
+  TurnTime := Item('1回転の時間', 'track');
+  TurnCount := Item('回転数', 'track');
+  LandingStart := Ceil((1 + Timing.ReleaseTime + Timing.LandingAge) * Rate);
+  Start := Rate * 3 div 2;
+  Original := RenderAudio(Start, Count, Rate);
+  SpinPeak := Max(Peak(Original[0]), Peak(Original[1]));
+  if ExpectSilent then
+  begin
+    Other := RenderAudio(LandingStart, Count, Rate);
+    Check((SpinPeak = 0) and (Peak(Other[0]) = 0) and (Peak(Other[1]) = 0),
+      'Unavailable WAV files did not fall back to silence');
+    Writeln('Audio: unavailable WAV files fall back to silence.');
+    Exit;
+  end;
+
+  Check((SpinPeak > 0.03) and (SpinPeak < 1), 'Rotation sound is absent or clipping');
+  Check(not CompareMem(@Original[0][0], @Original[1][0], Count * SizeOf(Single)),
+    'Rotation audio lost its stereo width');
+  Other := RenderAudio(Rate - Count, Count, Rate);
+  Check((Peak(Other[0]) = 0) and (Peak(Other[1]) = 0), 'Initial wait is not silent');
+  Other := RenderAudio(Rate, 240, Rate);
+  Check((Peak(Other[0]) < 0.04) and (Peak(Other[1]) < 0.04), 'Rotation did not fade in');
+  Other := RenderAudio(LandingStart, Count, Rate);
+  Check((Peak(Other[0]) < 1) and (Peak(Other[1]) < 1), 'Overlapping rotation and landing clipped');
+  Other := RenderAudio(Round(4.5 * Rate), Count, Rate);
+  Check((Peak(Other[0]) = 0) and (Peak(Other[1]) = 0), 'Wait after settling is not silent');
+  LastSpin := Round((1 + Timing.CycleTime * 5 + 0.5) * Rate);
+  Other := RenderAudio(LastSpin, Count, Rate);
+  Check(Peak(Other[0]) > 0.03, 'Subsequent draws did not play the loop');
+  Other := RenderAudio(LastSpin + 4 * Rate, Count, Rate);
+  Check((Peak(Other[0]) = 0) and (Peak(Other[1]) = 0), 'Sound continued after the final draw');
+
+  Seeked := RenderAudio(Start + 1024, Count - 1024, Rate);
+  for I := 0 to 1 do
+    Check(CompareMem(@Original[I][1024], @Seeked[I][0], (Count - 1024) * SizeOf(Single)),
+      'Rotation audio changed after a backward seek or audio block split');
+  Other := RenderAudio(Start, Count, Rate, 1);
+  for I := 0 to Count - 1 do
+    Check(Abs(Other[0][I] - 0.5 * (Original[0][I] + Original[1][I])) < 1E-7,
+      'Mono output did not fold down both channels');
+  TurnTime^.Value := 4;
+  Other := RenderAudio(44100 * 10, Count, 44100);
+  Check(Peak(Other[0]) > 0.03, 'Loop did not repeat or resample during a long rotation');
+  Other := RenderAudio(13 * Rate - 480, 480, Rate);
+  Check((Peak(Other[0]) < 0.04) and (Peak(Other[1]) < 0.04), 'Rotation did not fade out');
+  Other := RenderAudio(13 * Rate, Count, Rate);
+  Check((Peak(Other[0]) = 0) and (Peak(Other[1]) = 0), 'Rotation sound continued past the stop');
+
+  // 最短回転では胴が止まってから接地するため、着地の音だけを取り出せる。
+  TurnTime^.Value := 0.01;
+  TurnCount^.Value := 1;
+  Timing.SetTiming(0.01, 2, 1);
+  LandingStart := Ceil((1 + Timing.ReleaseTime + Timing.LandingAge) * Rate);
+  Settled := Ceil((1 + Timing.ReleaseTime + Timing.SettledAge) * Rate);
+  Other := RenderAudio(LandingStart - Count, Count, Rate);
+  Check((Peak(Other[0]) = 0) and (Peak(Other[1]) = 0), 'Landing audio played before contact');
+  Original := RenderAudio(LandingStart, 1440, Rate);
+  Check((Peak(Original[0]) > 0.03) and (Peak(Original[1]) > 0.03), 'Contact did not trigger the landing sound');
+  Other := RenderAudio(LandingStart + Rate div 4, Count, Rate);
+  Check(Peak(Other[0]) > 0.03, 'Rolling audio stopped early');
+  Other := RenderAudio(Settled, Count, Rate);
+  Check((Peak(Other[0]) = 0) and (Peak(Other[1]) = 0), 'Landing audio continued after the ball stopped');
+  Seeked := RenderAudio(LandingStart, 1440, Rate);
+  for I := 0 to 1 do
+    Check(CompareMem(@Original[I][0], @Seeked[I][0], Length(Original[I]) * SizeOf(Single)),
+      'Landing audio changed after a backward seek');
+
+  TurnTime^.Value := 1;
+  TurnCount^.Value := 3;
+  ResultsItem^.Value := 'invalid';
+  Other := RenderAudio(Start, Count, Rate);
+  Check((Peak(Other[0]) = 0) and (Peak(Other[1]) = 0), 'Empty results produced rotation audio');
+  ResultsItem^.Value := '5,5,3,5,1,2';
+  Writeln('Audio: stereo spin loop, single landing and roll, seek, mono, 44.1 kHz and empty results OK.');
+end;
+
+procedure TestPlugin(const OutputDirectory: string; ExpectSilent: Boolean);
 const
   DefaultResults = '5,5,3,5,1,2';
   TestResults = '1,2,3,4,5,6,7,8,9,10,2,3';
@@ -370,15 +506,17 @@ var
   ColorBefore: Byte;
   I: Integer;
   Timing: TGaraponTimeline;
-  FirstRelease, LastRelease, FinalZoomTime, GlintTime: Double;
+  FirstRelease, LastRelease, AtOutletTime, FinalZoomTime, GlintTime: Double;
+  MouthX, MouthY, Sine, Cosine: Double;
   Clock: TStopwatch;
 begin
   Timing.SetTiming(1, 2, 3);
   FirstRelease := 1 + Timing.ReleaseTime;
+  AtOutletTime := FirstRelease + Timing.MouthTime * 0.32;
   Check((Table^.Name = '福引き演出') and (Table^.Label_ = 'SYNC'), 'Registration name is incorrect');
-  Check(Table^.Flag = FILTER_FLAG_INPUT or FILTER_FLAG_VIDEO or FILTER_FLAG_USERDATA,
-    'Registration is not a video-only media object');
-  Check(not Assigned(Table^.Func_Proc_Audio), 'Audio callback must be absent');
+  Check(Table^.Flag = FILTER_FLAG_INPUT or FILTER_FLAG_VIDEO or FILTER_FLAG_AUDIO or FILTER_FLAG_USERDATA,
+    'Registration is not an audio and video media object');
+  Check(Assigned(Table^.Func_Proc_Audio), 'Audio callback is missing');
   I := 0;
   while PItemList(Table^.Items)^[I] <> nil do
   begin
@@ -408,6 +546,7 @@ begin
   Check(PEffectList(Effect^.List)^[2].Name = '最後に受け皿アップ', 'Final tray is not beside the regular zoom');
   Check(Handle^.B > Handle^.R, 'Handle does not default to a cool metal color');
 
+  TestAudio(ExpectSilent);
   Start := Render(0);
   Turning := Render(2.5);
   Falling := Render(FirstRelease + 0.27);
@@ -416,9 +555,19 @@ begin
   FinalFrame := Render(80);
   Check((AirborneWide[356 * W + 483].A = 255) and (StoppedWide[356 * W + 483].A = 0),
     'Rendered ball was not visible outside the outlet before the drum stopped');
-  Check((Start[369 * W + 157].A = 255) and
-    CompareMem(@Start[369 * W + 157], @StoppedWide[369 * W + 157], SizeOf(TPIXEL_RGBA)),
-    'Rendered outlet did not return to the left-down position');
+  SinCos(DRUM_IDLE_ANGLE, Sine, Cosine);
+  MouthX := EXIT_X;
+  MouthY := EXIT_Y;
+  RotateDrumPoint(MouthX, MouthY, Sine, Cosine);
+  I := Floor(MouthY + GARAPON_SCENE_Y_OFFSET) * W + Floor(MouthX);
+  Check((Start[I].A = 255) and (Start[I].R < 80) and
+    CompareMem(@Start[I], @StoppedWide[I], SizeOf(TPIXEL_RGBA)),
+    'Recessed outlet did not return to the left-down position');
+  Check(Start[369 * W + 157].A = 0, 'Outlet extends beyond the drum rim');
+  I := 384 * W + 270;
+  Check((Start[I].A = 255) and (Start[I].B > Start[I].R) and
+    CompareMem(@Start[I], @Turning[I], SizeOf(TPIXEL_RGBA)),
+    'Front metal support was not fixed in front of the rotating drum');
   Check(Start[0].A = 0, 'Background is not transparent');
   Check((Start[430 * W + 600].A = 0) and (Start[447 * W + 600].A = 0) and
     (Start[459 * W + 600].A = 255), 'The tray must show only its lower front');
@@ -451,11 +600,11 @@ begin
   Body^.G := ColorBefore;
   Check(SameFrame(Clean, Render(80)), 'Restoring colors did not restore the picture');
   Effect^.Value := 1;
-  CloseMouth := Render(FirstRelease + 0.03);
+  CloseMouth := Render(AtOutletTime);
   CloseFalling := Render(FirstRelease + 0.13);
   CloseFinal := Render(80);
   Check(not SameFrame(CloseFalling, Falling) and not SameFrame(Clean, CloseFinal), 'Close-up did not reframe image');
-  Check(SameFrame(Start, Render(0.99)) and SameFrame(CloseMouth, Render(FirstRelease + 0.03)),
+  Check(SameFrame(Start, Render(0.99)) and SameFrame(CloseMouth, Render(AtOutletTime)),
     'Changing frames disturbed framing or early release');
   Check(SameFrame(CloseFinal, Render(4000)), 'Final close-up is not held');
   Effect^.Value := 0;
@@ -473,7 +622,7 @@ begin
   Check(SameFrame(FollowShot, Render(FirstRelease + 0.13)), 'Tracking changed on reverse seek');
   Effect^.Value := Ord(gvmDrumThenTray);
   DrumShot := Render(2.5);
-  TrayShot := Render(FirstRelease + 0.03);
+  TrayShot := Render(AtOutletTime);
   Check(not SameFrame(DrumShot, Turning) and not SameFrame(TrayShot, CloseMouth),
     'Drum-to-tray option did not alter rotation and release framing');
   Effect^.Value := Ord(gvmFinalTray);
@@ -567,11 +716,14 @@ var
   RequiredVersion: TRequiredVersion;
   Uninitialize: TUninitialize;
   GetTable: TGetTable;
+  Audio: TFILTER_PROC_AUDIO;
 begin
   try
     Check(ParamCount >= 1, 'Pass the path to SYNC_Garapon.auf2.');
     Check((SizeOf(TFILTER_PROC_VIDEO) = 328) and
       (NativeUInt(@Video.UserData) - NativeUInt(@Video) = 280), 'Video ABI layout is incorrect');
+    Check((SizeOf(TFILTER_PROC_AUDIO) = 96) and
+      (NativeUInt(@Audio.UserData) - NativeUInt(@Audio) = 72), 'Audio ABI layout is incorrect');
     TestTimeline;
     TestBallMotion;
     TestCamera;
@@ -593,7 +745,8 @@ begin
       Video.UserData := Table^.Func_Create(1);
       Check(Video.UserData <> nil, 'Instance allocation failed');
       try
-        TestPlugin(ParamStr(2));
+        if ParamStr(2) = '--silent-audio' then TestPlugin('', True)
+        else TestPlugin(ParamStr(2), False);
       finally
         Table^.Func_Destroy(1, Video.UserData);
         Uninitialize;

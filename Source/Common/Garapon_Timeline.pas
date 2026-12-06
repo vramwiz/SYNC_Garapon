@@ -14,8 +14,10 @@ const
   TRAY_BALL_Y = 427.0;
   DRUM_X = 290;
   DRUM_Y = 214;
-  EXIT_X = 455.0;
-  EXIT_Y = 307.0;
+  EXIT_X = 424.0;
+  EXIT_Y = 294.0;
+  EXIT_NORMAL_COMPONENT = 0.7071067811865476; // 胴の斜面に垂直な単位ベクトルのX・Y成分
+  EXIT_RIM_DEPTH = 4.5; // 開口中心から金属の縁の外端までの画面上の距離
   DRUM_IDLE_ANGLE = 105 * Pi / 180; // 排出口は左斜め下
   DRUM_RELEASE_ANGLE = 0.0;         // 排出口は受け皿側の右斜め下
 
@@ -34,6 +36,8 @@ type
     procedure SetTiming(TurnSeconds, PauseSeconds: Double; TurnCount: Integer);
     // 有効な抽選番号と、排出を基準とした秒数。初回待ちと完了後は False。
     function Locate(Seconds: Double; out DrawIndex: Integer; out Age: Double): Boolean;
+    // 回転開始からの秒数で、等速時を1とした回転速度の比率を返す。
+    function SpinGain(Elapsed: Double): Double;
     // 排出を基準に、受け皿の左から Slot 番目に衝突が伝わる時刻を秒で返す。
     function ContactAge(Slot: Integer): Double;
   end;
@@ -61,8 +65,9 @@ implementation
 uses System.Math, System.Character;
 
 const
-  LAUNCH_X = EXIT_X + 21;
-  LAUNCH_Y = EXIT_Y + 11;
+  // 胴に沿う押し出しが済んだ点。ここから従来の落下軌道へつなぐ。
+  LAUNCH_X = 476.0;
+  LAUNCH_Y = 318.0;
   LAUNCH_VX = 118.0;
   LAUNCH_VY = 58.0;
   GRAVITY = 3980.0;
@@ -212,6 +217,12 @@ begin
   Result := True;
 end;
 
+function TGaraponTimeline.SpinGain(Elapsed: Double): Double;
+begin
+  if (Elapsed <= 0) or (Elapsed >= SpinTime) then Exit(0);
+  Result := Min(1.0, Min(Elapsed / FRampIn, (SpinTime - Elapsed) / FBrakeTime));
+end;
+
 function TGaraponTimeline.AngleAt(Elapsed: Double): Double;
 var
   T, Remaining: Double;
@@ -257,10 +268,11 @@ end;
 
 procedure PlaceAtOutlet(var Ball: TGaraponBall; Progress, Angle: Double);
 var
-  Sine, Cosine: Double;
+  Sine, Cosine, Inset: Double;
 begin
-  Ball.X := Linear(EXIT_X - 5, LAUNCH_X, Progress);
-  Ball.Y := Linear(EXIT_Y - 3, LAUNCH_Y, Progress);
+  Inset := (BALL_RADIUS + 1) * EXIT_NORMAL_COMPONENT;
+  Ball.X := Linear(EXIT_X - Inset, LAUNCH_X, Progress);
+  Ball.Y := Linear(EXIT_Y - Inset, LAUNCH_Y, Progress);
   SinCos(Angle, Sine, Cosine);
   RotateDrumPoint(Ball.X, Ball.Y, Sine, Cosine);
 end;

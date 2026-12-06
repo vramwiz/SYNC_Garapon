@@ -12,6 +12,7 @@ uses
   AviUtl2FilterTypes in 'Source\Lib\AviUtl2FilterTypes.pas',
   PluginFilterTable in 'Source\Lib\FilterTable\PluginFilterTable.pas',
   Garapon_Timeline in 'Source\Common\Garapon_Timeline.pas',
+  Garapon_Audio in 'Source\Common\Garapon_Audio.pas',
   Garapon_Camera in 'Source\Common\Garapon_Camera.pas',
   Garapon_Raster in 'Source\Common\Garapon_Raster.pas',
   Garapon_Renderer in 'Source\Common\Garapon_Renderer.pas',
@@ -20,7 +21,7 @@ uses
 
 {$R *.res}
 
-// ホストのバージョンを確認し、DLL 所有の登録テーブルを初期化する。
+// ホストのバージョンを確認し、DLL 所有の登録テーブルと音源を初期化する。
 // 非対応バージョンと初期化失敗は 0 を返す。
 function InitializePlugin(Version: Cardinal): Byte; cdecl;
 begin
@@ -28,15 +29,17 @@ begin
   try
     if Version < GARAPON_REQUIRED_VERSION then Exit;
     GetGaraponFilterTable;
+    LoadGaraponSounds;
     Result := 1;
   except
     // 初期化失敗は戻り値でホストへ伝える。
   end;
 end;
 
-// 描画資源はホストのfunc_destroyでエフェクトごとに解放する。
+// 共有の音源を解放する。描画資源は func_destroy でエフェクトごとに解放する。
 procedure UninitializePlugin; cdecl;
 begin
+  ClearGaraponSounds;
 end;
 
 // 公式 SDK 形式の最低対応バージョン番号を返す。
