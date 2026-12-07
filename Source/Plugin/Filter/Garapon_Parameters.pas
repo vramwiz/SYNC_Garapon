@@ -16,6 +16,8 @@ function ReadTimeline: TGaraponTimeline;
 function ReadPalette: TGaraponPalette;
 // 登録済みの構図種別を返す。未知の値は全景として扱う。
 function ReadViewMode: TGaraponViewMode;
+// 背景の選択値を読む。未指定・未知の値は透明背景として扱う。
+function ReadShowBackground: Boolean;
 
 implementation
 
@@ -45,12 +47,19 @@ const
     (Name: '最後に受け皿アップ'; Value: Ord(gvmFinalTray)),
     (Name: '玉を追う'; Value: Ord(gvmFollowBall)),
     (Name: '回転から受け皿へ'; Value: Ord(gvmDrumThenTray)),
+    (Name: '受け皿を斜め上から'; Value: Ord(gvmObliqueTray)),
+    (Name: nil; Value: 0)
+  );
+
+  BackgroundOptions: array[0..2] of TFILTER_ITEM_SELECT_ITEM = (
+    (Name: 'なし'; Value: 0),
+    (Name: 'あり'; Value: 1),
     (Name: nil; Value: 0)
   );
 
 var
   ResultsItem: TFILTER_ITEM_STRING;
-  EffectItem: TFILTER_ITEM_SELECT;
+  EffectItem, BackgroundItem: TFILTER_ITEM_SELECT;
   Tracks: array[TTrackId] of TFILTER_ITEM_TRACK;
   Colors: array[TGaraponPart] of TFILTER_ITEM_COLOR;
   TimeGroup, ColorGroup: TFILTER_ITEM_GROUP;
@@ -62,17 +71,16 @@ end;
 
 procedure RegisterGaraponParameters;
 var
+  Track: TTrackId;
   Part: TGaraponPart;
   Color: Cardinal;
 begin
   AddString(ResultsItem, '抽選結果', '5,5,3,5,1,2');
   RegisterTrack(tiGrades);
   AddSelect(EffectItem, '演出', Ord(gvmWide), @EffectOptions[0]);
+  AddSelect(BackgroundItem, '背景', 0, @BackgroundOptions[0]);
   AddGroup(TimeGroup, '時間設定', 1);
-  RegisterTrack(tiStart);
-  RegisterTrack(tiTurnTime);
-  RegisterTrack(tiTurns);
-  RegisterTrack(tiPause);
+  for Track := tiStart to tiPause do RegisterTrack(Track);
   AddGroup(ColorGroup, '抽選器の配色', 0);
   for Part := Low(TGaraponPart) to High(TGaraponPart) do
   begin
@@ -114,6 +122,11 @@ begin
   if (Value < Ord(Low(TGaraponViewMode))) or (Value > Ord(High(TGaraponViewMode))) then
     Exit(gvmWide);
   Result := TGaraponViewMode(Value);
+end;
+
+function ReadShowBackground: Boolean;
+begin
+  Result := BackgroundItem.Value = 1;
 end;
 
 end.

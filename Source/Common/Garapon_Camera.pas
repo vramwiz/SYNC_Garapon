@@ -2,7 +2,7 @@
 
 // Copyright (c) 2026 VRAMの魔術師
 // SPDX-License-Identifier: GPL-3.0-only
-// 抽選の現在フレームから表示範囲だけを選ぶ。映像の時刻や玉の座標は変更しない。
+// 抽選の現在フレームから表示範囲と斜めカットを選ぶ。タイムラインは変更しない。
 
 interface
 
@@ -14,14 +14,15 @@ const
   GARAPON_SCENE_Y_OFFSET = 20;
 
 type
-  TGaraponViewMode = (gvmWide, gvmTrayZoom, gvmFollowBall, gvmDrumThenTray, gvmFinalTray);
+  TGaraponViewMode = (gvmWide, gvmTrayZoom, gvmFollowBall, gvmDrumThenTray, gvmFinalTray, gvmObliqueTray);
   TGaraponCamera = record
     CenterX, CenterY, Step: Double;
+    Oblique: Boolean; // 真なら中心・画素間隔の代わりに斜め専用の描画を使う。
     // 全景の表示範囲なら元の画素をそのまま出力できる。
     function IsWide: Boolean;
   end;
 
-// 指定フレームの画面中心と、出力1画素に対応するシーン上の画素間隔を返す。
+// 指定フレームの画面中心・画素間隔と、固定の斜めカットを使うかを返す。
 function EvaluateCamera(const Timeline: TGaraponTimeline; const State: TGaraponFrame;
   Mode: TGaraponViewMode): TGaraponCamera;
 
@@ -30,14 +31,14 @@ implementation
 uses System.Math;
 
 const
-  WideView: TGaraponCamera = (CenterX: GARAPON_WIDTH / 2; CenterY: GARAPON_HEIGHT / 2; Step: 1);
-  TrayView: TGaraponCamera = (CenterX: 585; CenterY: 380; Step: 1 / 2.1);
-  OutletView: TGaraponCamera = (CenterX: 476; CenterY: 313; Step: 0.49);
-  DrumView: TGaraponCamera = (CenterX: 295; CenterY: 235; Step: 0.78);
+  WideView: TGaraponCamera = (CenterX: GARAPON_WIDTH / 2; CenterY: GARAPON_HEIGHT / 2; Step: 1; Oblique: False);
+  TrayView: TGaraponCamera = (CenterX: 585; CenterY: 380; Step: 1 / 2.1; Oblique: False);
+  OutletView: TGaraponCamera = (CenterX: 476; CenterY: 313; Step: 0.49; Oblique: False);
+  DrumView: TGaraponCamera = (CenterX: 295; CenterY: 235; Step: 0.78; Oblique: False);
 
 function TGaraponCamera.IsWide: Boolean;
 begin
-  Result := (Step = WideView.Step) and
+  Result := not Oblique and (Step = WideView.Step) and
     (CenterX = WideView.CenterX) and (CenterY = WideView.CenterY);
 end;
 
@@ -54,6 +55,7 @@ begin
   Result.CenterX := A.CenterX + (B.CenterX - A.CenterX) * Weight;
   Result.CenterY := A.CenterY + (B.CenterY - A.CenterY) * Weight;
   Result.Step := A.Step + (B.Step - A.Step) * Weight;
+  Result.Oblique := False;
 end;
 
 function ReturnToWide(const Timeline: TGaraponTimeline; const State: TGaraponFrame): Double;
@@ -94,6 +96,14 @@ var
 begin
   Result := WideView;
   if Mode = gvmWide then Exit;
+  if Mode = gvmObliqueTray then
+  begin
+    // 横からの描画と同じ停止状態を使う。回転開始時の待機角は切り替えの対象外。
+    if State.ActiveDraw then
+      Result.Oblique := (State.Age >= 0) and (State.Angle = DRUM_IDLE_ANGLE)
+    else Result.Oblique := State.DrawIndex > 0;
+    Exit;
+  end;
   if not State.ActiveDraw then
   begin
     if State.DrawIndex > 0 then Result := TrayView;

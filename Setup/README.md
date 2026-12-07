@@ -1,6 +1,6 @@
 # SYNC_Garapon の配布ZIP
 
-配布対象の Win64 Release を用意し、使用するタグとカタログの末尾バージョンを合わせます。v1.0.1 の配布 ZIP には、回転音と着地音の WAV を同梱します。公開日はカタログの `release_date` に設定します。
+配布対象の Win64 Release を用意し、使用するタグとカタログの末尾バージョンを合わせます。配布 ZIP には、回転音と着地音の WAV を同梱します。公開日はカタログの `release_date` に設定します。
 
 ハッシュには [xxHash 公式 Windows 64ビット版 v0.8.4](https://github.com/Cyan4973/xxHash/releases/download/v0.8.4/xxhsum_win64_v0_8_4.zip) の xxhsum.exe を使用します。Win64\Dependencies\xxHash-0.8.4 に置くか、PATH に登録します。
 
@@ -29,4 +29,4 @@ SYNC_Garapon/
   COMPONENT_NOTICES.md
 ~~~
 
-同梱READMEはリポジトリのREADMEから生成し、画像はリポジトリの main ブランチにある表示例を参照します。GitHubのリリースには、ZIPとカタログJSONの両方を添付します。
+同梱READMEはリポジトリのREADMEから生成し、画像は配布バージョンの Git タグにある表示例を参照します。GitHubのリリースには、ZIPとカタログJSONの両方を添付します。

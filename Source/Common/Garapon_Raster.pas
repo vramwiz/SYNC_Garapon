@@ -13,6 +13,7 @@ type
   TPaint = record
     Top, Bottom: Cardinal;
     Grain: Boolean;
+    GrainTilt: Double;
   end;
   TGaraponSurface = class
   private
@@ -24,6 +25,9 @@ type
     constructor Create(Width, Height: Integer);
     // 同じ寸法の画像から画素だけを複製する。参照元の所有権は呼出側に残る。
     procedure CopyFrom(Source: TGaraponSurface);
+    // 別画像の中心から StepX・StepY の画素間隔で再サンプルし、
+    // 出力で右へ1画素進むごとに像を下へ Tilt 画素ずらす。元画像は呼出側が所有する。
+    procedure CopySlantedView(Source: TGaraponSurface; CenterY, StepX, StepY, Tilt: Double);
     // 確保済みの画素を透明に戻す。
     procedure Clear;
     // 画像内の画素にRGBと被覆率（0..1）を source-over 合成する。
@@ -34,6 +38,8 @@ type
     procedure Stroke(const A, B: TPointF; Radius: Double; const Paint: TPaint);
     // 元画像の左上を指定位置に置く。元のサーフェスは呼出側が所有する。
     procedure Blit(Source: TGaraponSurface; Left, Top: Integer);
+    // 元画像の2×2画素を平均し、半分の幅・高さで指定位置に合成する。
+    procedure BlitHalfSize(Source: TGaraponSurface; Left, Top: Integer);
     // 元画像の中央を CX,CY に置き、ラジアンで時計回りに回転して合成する。
     procedure Rotated(Source: TGaraponSurface; CX, CY, Radius, Angle: Double);
     // 非乗算RGBAを呼出側所有の配列へ書き出す。
@@ -44,7 +50,8 @@ type
 
 // 0xRRGGBB の単色または上下2色から描画色を作る。Grain は木目の有無。
 function Solid(Color: Cardinal): TPaint; inline;
-function Gradient(Top, Bottom: Cardinal; Grain: Boolean = False): TPaint; inline;
+// GrainTilt は木目が画面の右へ1画素進むときの下方向の画素数。
+function Gradient(Top, Bottom: Cardinal; Grain: Boolean = False; GrainTilt: Double = 0): TPaint; inline;
 // U は B の割合。Tint は負の値で影色、正の値で暖色の明部へ寄せる。
 function MixColor(A, B: Cardinal; U: Double): Cardinal; inline;
 function Tint(Color: Cardinal; Amount: Double): Cardinal; inline;
@@ -58,11 +65,12 @@ begin
   Result := Gradient(Color, Color);
 end;
 
-function Gradient(Top, Bottom: Cardinal; Grain: Boolean): TPaint;
+function Gradient(Top, Bottom: Cardinal; Grain: Boolean; GrainTilt: Double): TPaint;
 begin
   Result.Top := Top;
   Result.Bottom := Bottom;
   Result.Grain := Grain;
+  Result.GrainTilt := GrainTilt;
 end;
 
 function Between(A, B, Weight: Integer): Integer; inline;
@@ -196,7 +204,7 @@ begin
       end;
       if Distance <= -0.5 then Continue;
       Color := RowColor;
-      if Paint.Grain then Color := WoodColor(Color, X + 0.5, YCenter);
+      if Paint.Grain then Color := WoodColor(Color, X + 0.5, YCenter - (X + 0.5) * Paint.GrainTilt);
       Blend(X, Y, Color, Distance + 0.5);
     end;
   end;
@@ -219,7 +227,7 @@ begin
       Dist := 0.5 + (1 - Sqrt(U * U + V * V)) * EdgeScale;
       if Dist <= 0 then Continue;
       Color := RowColor;
-      if Paint.Grain then Color := WoodColor(Color, X + 0.5, Y + 0.5);
+      if Paint.Grain then Color := WoodColor(Color, X + 0.5, Y + 0.5 - (X + 0.5) * Paint.GrainTilt);
       Blend(X, Y, Color, Min(1.0, Dist) * Opacity);
     end;
   end;
@@ -276,6 +284,26 @@ begin
   Result.R := Between(Between(P00.R, P10.R, FX), Between(P01.R, P11.R, FX), FY);
   Result.G := Between(Between(P00.G, P10.G, FX), Between(P01.G, P11.G, FX), FY);
   Result.B := Between(Between(P00.B, P10.B, FX), Between(P01.B, P11.B, FX), FY);
+end;
+
+procedure TGaraponSurface.BlitHalfSize(Source: TGaraponSurface; Left, Top: Integer);
+var
+  X, Y, FirstX, LastX, LastY, P, Below: Integer;
+begin
+  FirstX := Max(0, -Left);
+  LastX := Min(Source.FWidth div 2, FWidth - Left) - 1;
+  LastY := Min(Source.FHeight div 2, FHeight - Top) - 1;
+  for Y := Max(0, -Top) to LastY do
+  begin
+    P := (Y * Source.FWidth + FirstX) * 2;
+    for X := FirstX to LastX do
+    begin
+      Below := P + Source.FWidth;
+      Put(X + Left, Y + Top, Sample(Source.FPixels[P], Source.FPixels[P + 1],
+        Source.FPixels[Below], Source.FPixels[Below + 1], 128, 128));
+      Inc(P, 2);
+    end;
+  end;
 end;
 
 procedure TGaraponSurface.Rotated(Source: TGaraponSurface; CX, CY, Radius, Angle: Double);
@@ -336,22 +364,47 @@ begin
   for I := 0 to High(Pixels) do ToStraightAlpha(Pixels[I]);
 end;
 
-procedure TGaraponSurface.ExportView(var Pixels: TGaraponPixels; CenterX, CenterY, Step: Double);
 type
-  TSampleAxis = record Index, Weight: Integer end;
+  TSampleAxis = record
+    Index, Weight: Integer;
+  end;
+
+function AxisSample(Coordinate: Double; Size: Integer): TSampleAxis;
+begin
+  Coordinate := EnsureRange(Coordinate, 0.0, Double(Size - 1));
+  Result.Index := Min(Trunc(Coordinate), Size - 2);
+  Result.Weight := Round((Coordinate - Result.Index) * 256);
+end;
+
+procedure TGaraponSurface.CopySlantedView(Source: TGaraponSurface; CenterY, StepX, StepY, Tilt: Double);
+var
+  X, Y, Src: Integer;
+  OffsetX, RowCenter: Double;
+  Column, Row: TSampleAxis;
+begin
+  for X := 0 to FWidth - 1 do
+  begin
+    OffsetX := X + 0.5 - FWidth / 2;
+    Column := AxisSample((Source.FWidth - 1) / 2 + OffsetX * StepX, Source.FWidth);
+    RowCenter := CenterY - 0.5 - (FHeight / 2 + Tilt * OffsetX - 0.5) * StepY;
+    for Y := 0 to FHeight - 1 do
+    begin
+      Row := AxisSample(RowCenter + Y * StepY, Source.FHeight);
+      Src := Row.Index * Source.FWidth + Column.Index;
+      FPixels[Y * FWidth + X] := Sample(Source.FPixels[Src], Source.FPixels[Src + 1],
+        Source.FPixels[Src + Source.FWidth], Source.FPixels[Src + Source.FWidth + 1],
+        Column.Weight, Row.Weight);
+    end;
+  end;
+end;
+
+procedure TGaraponSurface.ExportView(var Pixels: TGaraponPixels; CenterX, CenterY, Step: Double);
 var
   Columns: TArray<TSampleAxis>;
   Row: TSampleAxis;
   X, Y, Src, Dst, RowOffset: Integer;
   Left, Top: Double;
   Pixel: TPIXEL_RGBA;
-
-  function AxisSample(Coordinate: Double; Size: Integer): TSampleAxis;
-  begin
-    Coordinate := EnsureRange(Coordinate, 0.0, Double(Size - 1));
-    Result.Index := Min(Trunc(Coordinate), Size - 2);
-    Result.Weight := Round((Coordinate - Result.Index) * 256);
-  end;
 
 begin
   SetLength(Pixels, Length(FPixels));

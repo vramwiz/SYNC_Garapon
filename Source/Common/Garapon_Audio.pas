@@ -53,6 +53,7 @@ type
 var
   SpinSound, LandingSound: TWaveSound;
 
+// RIFF の範囲を検査し、対応する16-bit PCMだけをDLL所有のサンプル配列へ複製する。
 function ReadWaveSound(const FileName: string): TWaveSound;
 var
   Stream: TFileStream;

@@ -26,6 +26,7 @@ type
     FLock: TCriticalSection;
     FRenderer: TGaraponRenderer;
   public
+    // 1エフェクトで共有する描画器とロックの寿命を管理する。
     constructor Create;
     destructor Destroy; override;
     // 今回のホスト呼び出しへ画像を渡す。ホストのポインターは呼び出し中だけ借用する。
@@ -63,7 +64,8 @@ begin
   Camera := EvaluateCamera(Timeline, State, ReadViewMode);
   FLock.Acquire;
   try
-    Pixels := FRenderer.Render(Palette, State, Camera, Timeline.GradeCount);
+    Pixels := FRenderer.Render(Palette, State, Camera, Timeline.GradeCount, ReadShowBackground);
+    // ホストのコピーが終わるまで、同じ描画器によるバッファの上書きを防ぐ。
     Video^.SetImageData(Pixels, GARAPON_WIDTH, GARAPON_HEIGHT);
     Result := 1;
   finally
@@ -118,7 +120,7 @@ begin
   if not TableReady then
   begin
     SetupPluginTable(FILTER_FLAG_VIDEO or FILTER_FLAG_AUDIO or FILTER_FLAG_INPUT or
-      FILTER_FLAG_USERDATA, '福引き演出', 'SYNC', '福引き演出 / SYNC_Garapon v1.0.1',
+      FILTER_FLAG_USERDATA, '福引き演出', 'SYNC', '福引き演出 / SYNC_Garapon v1.0.2',
       GaraponVideo, GaraponAudio);
     RegisterGaraponParameters;
     GetPluginTable^.Func_Create := CreateGarapon;

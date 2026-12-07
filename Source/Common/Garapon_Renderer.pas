@@ -2,7 +2,7 @@
 
 // Copyright (c) 2026 VRAMの魔術師
 // SPDX-License-Identifier: GPL-3.0-only
-// 木製八角胴と玉を透明なRGBA画像に描画する。配色ごとに部品の画素を再利用する。
+// 抽選器・玉・任意の会場を描画する。静止した部品と会場の画素を再利用する。
 
 interface
 
@@ -12,14 +12,24 @@ type
   TGaraponPart = (gpBody, gpTrim, gpBase, gpHandle, gpTray);
   TGaraponPalette = array[TGaraponPart] of Cardinal;
   TGaraponRenderer = class
+  private type
+    TBallClip = record
+      X, Y, NormalX, NormalY: Double;
+    end;
   private
+    // キャッシュと作業画像は描画器が所有する。会場は配色から独立して再利用する。
     FFace, FCrank, FSupport, FBackdrop, FStopped, FTrayLip, FFrame: TGaraponSurface;
+    FVenue, FVenueFrame, FObliqueAssembly, FObliqueVenue: TGaraponSurface;
     FPalette: TGaraponPalette;
-    FReady: Boolean;
+    FSideReady, FObliqueReady: Boolean;
     FOutput: TGaraponPixels;
     procedure BuildDrum;
     procedure BuildBase;
     procedure BuildSupport;
+    function Venue(Oblique: Boolean): TGaraponSurface;
+    procedure RenderOblique(const State: TGaraponFrame; GradeCount: Integer; ShowBackground: Boolean);
+    procedure PaintBall(Grade, GradeCount: Integer; CenterX, CenterY, Radius, SinceLanding: Double;
+      const Clip: TBallClip);
     procedure DrawAssembly(Surface: TGaraponSurface; Angle: Double);
     procedure DrawBall(const Ball: TGaraponBall; GradeCount: Integer;
       ClipToMouth: Boolean; DrumAngle: Double = 0; SinceLanding: Double = -1);
@@ -28,14 +38,16 @@ type
     constructor Create;
     destructor Destroy; override;
     // 設定・抽選状態・構図を受け、780×520の非乗算RGBAを生成する。
+    // 呼出側が同一描画器へのアクセスと、返した画素の取得を直列化する。
+    // 通常の構図では ShowBackground が真の場合に縮小して会場に合成する。斜めカットは専用の構図を使う。
     // 戻り値は描画器のバッファを指し、次回の Render または破棄まで有効。
     function Render(const Palette: TGaraponPalette; const State: TGaraponFrame;
-      const Camera: TGaraponCamera; GradeCount: Integer): PPIXEL_RGBA;
+      const Camera: TGaraponCamera; GradeCount: Integer; ShowBackground: Boolean): PPIXEL_RGBA;
   end;
 
 implementation
 
-uses System.Math, System.Types, System.SysUtils;
+uses System.Math, System.Types, System.SysUtils, Garapon_Venue, Garapon_Oblique;
 
 type
   TMetalPaint = record
@@ -55,6 +67,8 @@ const
   SUPPORT_HEIGHT = 250;
   LIP_LEFT = 465;
   LIP_TOP = 431;
+  VENUE_ASSEMBLY_LEFT = GARAPON_WIDTH div 4;
+  VENUE_ASSEMBLY_TOP = 232; // 半分に縮めた台座の接地面を机の縁より奥へ置く
   PRIZE_COLORS: array[3..9] of Cardinal =
     ($D52E32, $266CD7, $299C58, $F9E134, $884ACB, $EF7828, $ED74AF);
   METALS: array[1..2] of TMetalPaint = (
@@ -121,6 +135,10 @@ end;
 
 destructor TGaraponRenderer.Destroy;
 begin
+  FObliqueVenue.Free;
+  FObliqueAssembly.Free;
+  FVenueFrame.Free;
+  FVenue.Free;
   FFrame.Free;
   FTrayLip.Free;
   FStopped.Free;
@@ -231,6 +249,13 @@ begin
   FBackdrop.Stroke(P(146, 455), P(431, 455), 1, Solid(Tint(Base, -0.53)));
   Bolt(FBackdrop, P(157, 447), Base, 3.3);
   Bolt(FBackdrop, P(420, 447), Base, 3.3);
+
+  // 内側の面は奥に向かって細くし、着地した玉より後ろへ置く。
+  FBackdrop.Polygon([P(LIP_LEFT + 17, LIP_TOP - 5), P(LIP_LEFT + 263, LIP_TOP - 5),
+    P(LIP_LEFT + 279, LIP_TOP + 3), P(LIP_LEFT + 1, LIP_TOP + 3)],
+    Gradient(Tint(Tray, -0.15), Tint(Tray, 0.32), True));
+  FBackdrop.Stroke(P(LIP_LEFT + 19, LIP_TOP - 5), P(LIP_LEFT + 261, LIP_TOP - 5),
+    0.55, Solid(Tint(Tray, 0.30)));
 
   // 受け皿の手前の縁を玉の上に重ね、接地した玉の下端を隠す。
   FTrayLip.Polygon([PointF(1, 2), PointF(279, 2), PointF(272, 16), PointF(258, 26),
@@ -368,51 +393,53 @@ end;
 procedure TGaraponRenderer.DrawBall(const Ball: TGaraponBall; GradeCount: Integer;
   ClipToMouth: Boolean; DrumAngle, SinceLanding: Double);
 var
-  X, Y: Integer;
-  YCenter, U, V, Z, LengthSquared, Lighting, Gloss, Alpha: Double;
-  Sine, Cosine, MouthX, MouthY, NormalX, NormalY: Double;
-  Color: Cardinal;
-  Metallic: Boolean;
-  Paint: TMetalPaint;
+  Sine, Cosine: Double;
+  Clip: TBallClip;
 begin
-  YCenter := Ball.Y + Y_OFFSET;
-  Metallic := (Ball.Grade >= Low(METALS)) and (Ball.Grade <= High(METALS));
-  if Metallic then Paint := METALS[Ball.Grade]
-  else
-  begin
-    Paint.Base := $F2F1E9;
-    if (Ball.Grade >= Low(PRIZE_COLORS)) and (Ball.Grade < GradeCount) then
-      Paint.Base := PRIZE_COLORS[Ball.Grade];
-    Paint.Shadow := MixColor(Paint.Base, $12233C, 0.72);
-  end;
+  Clip := Default(TBallClip);
   if ClipToMouth then
   begin
     SinCos(DrumAngle, Sine, Cosine);
-    MouthX := EXIT_X;
-    MouthY := EXIT_Y;
-    RotateDrumPoint(MouthX, MouthY, Sine, Cosine);
-    NormalX := EXIT_NORMAL_COMPONENT * (Cosine - Sine);
-    NormalY := EXIT_NORMAL_COMPONENT * (Sine + Cosine);
-    MouthX := MouthX + EXIT_RIM_DEPTH * NormalX;
-    MouthY := MouthY + EXIT_RIM_DEPTH * NormalY + Y_OFFSET;
-  end
+    Clip.X := EXIT_X;
+    Clip.Y := EXIT_Y;
+    RotateDrumPoint(Clip.X, Clip.Y, Sine, Cosine);
+    Clip.NormalX := EXIT_NORMAL_COMPONENT * (Cosine - Sine);
+    Clip.NormalY := EXIT_NORMAL_COMPONENT * (Sine + Cosine);
+    Clip.X := Clip.X + EXIT_RIM_DEPTH * Clip.NormalX;
+    Clip.Y := Clip.Y + EXIT_RIM_DEPTH * Clip.NormalY + Y_OFFSET;
+  end;
+  PaintBall(Ball.Grade, GradeCount, Ball.X, Ball.Y + Y_OFFSET, BALL_RADIUS, SinceLanding, Clip);
+end;
+
+procedure TGaraponRenderer.PaintBall(Grade, GradeCount: Integer;
+  CenterX, CenterY, Radius, SinceLanding: Double; const Clip: TBallClip);
+var
+  X, Y: Integer;
+  U, V, Z, LengthSquared, Lighting, Gloss, Alpha: Double;
+  Color: Cardinal;
+  Metallic, ClipToMouth: Boolean;
+  Paint: TMetalPaint;
+begin
+  Metallic := (Grade >= Low(METALS)) and (Grade <= High(METALS));
+  if Metallic then Paint := METALS[Grade]
   else
   begin
-    MouthX := 0;
-    MouthY := 0;
-    NormalX := 0;
-    NormalY := 0;
+    Paint.Base := $F2F1E9;
+    if (Grade >= Low(PRIZE_COLORS)) and (Grade < GradeCount) then
+      Paint.Base := PRIZE_COLORS[Grade];
+    Paint.Shadow := MixColor(Paint.Base, $12233C, 0.72);
   end;
-  for Y := Floor(YCenter - BALL_RADIUS - 1) to Ceil(YCenter + BALL_RADIUS) do
-    for X := Floor(Ball.X - BALL_RADIUS - 1) to Ceil(Ball.X + BALL_RADIUS) do
+  ClipToMouth := (Clip.NormalX <> 0) or (Clip.NormalY <> 0);
+  for Y := Floor(CenterY - Radius - 1) to Ceil(CenterY + Radius) do
+    for X := Floor(CenterX - Radius - 1) to Ceil(CenterX + Radius) do
     begin
-      U := (X + 0.5 - Ball.X) / BALL_RADIUS;
-      V := (Y + 0.5 - YCenter) / BALL_RADIUS;
+      U := (X + 0.5 - CenterX) / Radius;
+      V := (Y + 0.5 - CenterY) / Radius;
       LengthSquared := U * U + V * V;
-      Alpha := Min(1.0, (1 - Sqrt(LengthSquared)) * BALL_RADIUS + 0.5);
+      Alpha := Min(1.0, (1 - Sqrt(LengthSquared)) * Radius + 0.5);
       if ClipToMouth then
-        Alpha := Min(Alpha, (X + 0.5 - MouthX) * NormalX +
-          (Y + 0.5 - MouthY) * NormalY + 0.5);
+        Alpha := Min(Alpha, (X + 0.5 - Clip.X) * Clip.NormalX +
+          (Y + 0.5 - Clip.Y) * Clip.NormalY + 0.5);
       if Alpha <= 0 then Continue;
       Z := Sqrt(Max(0.0, 1 - LengthSquared));
       if Metallic then Color := ShadeMetal(Paint, U, V, Z)
@@ -424,24 +451,104 @@ begin
       end;
       FFrame.Blend(X, Y, Color, Alpha);
     end;
-  if Metallic then DrawLandingGlint(FFrame, Ball.X - 3.8, YCenter - 4.1, SinceLanding, Paint);
+  if Metallic then DrawLandingGlint(FFrame, CenterX - 3.8, CenterY - 4.1, SinceLanding, Paint);
+end;
+
+function TGaraponRenderer.Venue(Oblique: Boolean): TGaraponSurface;
+const
+  TableEdgeY = 435;
+  TableDepthScale = 2;
+  VenueStepX = 0.75;
+  VenueStepY = 0.60;
+begin
+  if Oblique then Result := FObliqueVenue
+  else Result := FVenue;
+  if Result <> nil then Exit;
+
+  // 生成に成功した画像だけをキャッシュへ登録する。斜め用は FFrame を下描きに使う。
+  Result := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
+  try
+    if Oblique then
+    begin
+      DrawGaraponVenueForSlantedView(FFrame, TableDepthScale, VenueStepX, VenueStepY,
+        OBLIQUE_Y_TILT, ObliqueDepthTilt);
+      Result.CopySlantedView(FFrame, GARAPON_TABLE_FRONT_Y + (GARAPON_HEIGHT / 2 - TableEdgeY) * VenueStepY,
+        VenueStepX, VenueStepY, OBLIQUE_Y_TILT);
+      FObliqueVenue := Result;
+    end
+    else
+    begin
+      DrawGaraponVenue(Result);
+      FVenue := Result;
+    end;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+procedure TGaraponRenderer.RenderOblique(const State: TGaraponFrame; GradeCount: Integer;
+  ShowBackground: Boolean);
+var
+  I: Integer;
+
+  procedure DrawProjectedBall(const Ball: TGaraponBall; SinceLanding: Double);
+  var
+    Center: TPointF;
+  begin
+    Center := ProjectObliqueBall(Ball);
+    PaintBall(Ball.Grade, GradeCount, Center.X, Center.Y, OBLIQUE_BALL_RADIUS,
+      SinceLanding, Default(TBallClip));
+  end;
+
+begin
+  if FObliqueAssembly = nil then
+    FObliqueAssembly := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
+  if not FObliqueReady then
+  begin
+    FObliqueAssembly.Clear;
+    DrawObliqueAssembly(FObliqueAssembly, FPalette[gpBody], FPalette[gpTrim], FPalette[gpBase],
+      FPalette[gpHandle], FPalette[gpTray]);
+    FObliqueReady := True;
+  end;
+  if ShowBackground then
+  begin
+    FFrame.CopyFrom(Venue(True));
+    FFrame.Blit(FObliqueAssembly, 0, 0);
+  end
+  else FFrame.CopyFrom(FObliqueAssembly);
+
+  // この構図の開始時点では玉は排出口を離れている。
+  for I := State.Count - 1 downto 0 do DrawProjectedBall(State.Tray[I], -1);
+  if State.Flying then DrawProjectedBall(State.Incoming, State.SinceLanding);
 end;
 
 function TGaraponRenderer.Render(const Palette: TGaraponPalette; const State: TGaraponFrame;
-  const Camera: TGaraponCamera; GradeCount: Integer): PPIXEL_RGBA;
+  const Camera: TGaraponCamera; GradeCount: Integer; ShowBackground: Boolean): PPIXEL_RGBA;
 var
   I: Integer;
+  Scene: TGaraponSurface;
+  View: TGaraponCamera;
 begin
-  if not FReady or not CompareMem(@Palette[Low(TGaraponPart)], @FPalette[Low(TGaraponPart)],
-    SizeOf(TGaraponPalette)) then
+  if not CompareMem(@Palette[Low(TGaraponPart)], @FPalette[Low(TGaraponPart)], SizeOf(TGaraponPalette)) then
   begin
-    FReady := False;
     FPalette := Palette;
+    FSideReady := False;
+    FObliqueReady := False;
+  end;
+  if Camera.Oblique then
+  begin
+    RenderOblique(State, GradeCount, ShowBackground);
+    FFrame.ExportPixels(FOutput);
+    Exit(@FOutput[0]);
+  end;
+  if not FSideReady then
+  begin
     BuildDrum;
     BuildBase;
     BuildSupport;
     DrawAssembly(FStopped, DRUM_IDLE_ANGLE);
-    FReady := True;
+    FSideReady := True;
   end;
   if State.Angle = DRUM_IDLE_ANGLE then FFrame.CopyFrom(FStopped)
   else DrawAssembly(FFrame, State.Angle);
@@ -449,8 +556,23 @@ begin
   if State.Flying then
     DrawBall(State.Incoming, GradeCount, State.AtMouth, State.Angle, State.SinceLanding);
   FFrame.Blit(FTrayLip, LIP_LEFT, LIP_TOP + Y_OFFSET);
-  if Camera.IsWide then FFrame.ExportPixels(FOutput)
-  else FFrame.ExportView(FOutput, Camera.CenterX, Camera.CenterY, Camera.Step);
+  Scene := FFrame;
+  View := Camera;
+  if ShowBackground then
+  begin
+    if FVenueFrame = nil then
+      FVenueFrame := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
+    FVenueFrame.CopyFrom(Venue(False));
+    FVenueFrame.BlitHalfSize(FFrame, VENUE_ASSEMBLY_LEFT, VENUE_ASSEMBLY_TOP);
+    Scene := FVenueFrame;
+    // 全景の中心を保ち、寄るほど机上の抽選器へ中心を移す。
+    View.CenterX := VENUE_ASSEMBLY_LEFT + Camera.CenterX * 0.5;
+    View.CenterY := GARAPON_HEIGHT / 4 + Camera.CenterY * 0.5 +
+      (VENUE_ASSEMBLY_TOP - GARAPON_HEIGHT / 4) * (1 - Camera.Step);
+    View.CenterY := Max(View.CenterY, GARAPON_TABLE_FRONT_Y - GARAPON_HEIGHT * View.Step / 2);
+  end;
+  if View.IsWide then Scene.ExportPixels(FOutput)
+  else Scene.ExportView(FOutput, View.CenterX, View.CenterY, View.Step);
   Result := @FOutput[0];
 end;
 
