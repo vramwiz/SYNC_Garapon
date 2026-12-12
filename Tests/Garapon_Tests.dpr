@@ -45,11 +45,12 @@ begin
   Move(Buffer^, Frame[0], Length(Frame) * SizeOf(TPIXEL_RGBA));
 end;
 
-function Render(Seconds: Double): TPixels;
+function Render(Seconds: Double; ExpectedWidth: Integer = 1920; ExpectedHeight: Integer = 1080): TPixels;
 begin
   Obj.Time := Seconds;
   Check(Table^.Func_Proc_Video(@Video) = 1, Format('Video callback failed at %.4f s', [Seconds]));
-  Check((W = 780) and (H = 520), 'Wrong object image size');
+  Check((W = ExpectedWidth) and (H = ExpectedHeight),
+    Format('Wrong object image size: %dx%d instead of %dx%d', [W, H, ExpectedWidth, ExpectedHeight]));
   Result := Copy(Frame);
 end;
 
@@ -103,6 +104,12 @@ begin
   end;
 end;
 
+function SceneIndex(X, Y: Double): Integer;
+begin
+  Result := Floor((Y - GARAPON_TOP) * H / GARAPON_HEIGHT) * W +
+    Floor((X - GARAPON_LEFT) * W / GARAPON_WIDTH);
+end;
+
 function BallLumaSpan(const Pixels: TPixels; Slot: Integer): Integer;
 var
   X, Y, CX, CY, Luma, Lowest, Highest: Integer;
@@ -117,7 +124,7 @@ begin
     for X := CX - 5 to CX + 5 do
     begin
       if Sqr(X - CX) + Sqr(Y - CY) > 25 then Continue;
-      Pixel := Pixels[Y * W + X];
+      Pixel := Pixels[SceneIndex(X, Y)];
       Luma := (54 * Pixel.R + 183 * Pixel.G + 19 * Pixel.B) shr 8;
       Lowest := Min(Lowest, Luma);
       Highest := Max(Highest, Luma);
@@ -484,7 +491,8 @@ begin
   Original := RenderAudio(LandingStart, 1440, Rate);
   Check((Peak(Original[0]) > 0.03) and (Peak(Original[1]) > 0.03), 'Contact did not trigger the landing sound');
   Other := RenderAudio(LandingStart + Rate div 4, Count, Rate);
-  Check(Peak(Other[0]) > 0.03, 'Rolling audio stopped early');
+  // 高い反射音を抑えた後も、接地の0.25秒後に低い転がり音が残る。
+  Check(Peak(Other[0]) > 0.01, 'Rolling audio stopped early');
   Other := RenderAudio(Settled, Count, Rate);
   Check((Peak(Other[0]) = 0) and (Peak(Other[1]) = 0), 'Landing audio continued after the ball stopped');
   Seeked := RenderAudio(LandingStart, 1440, Rate);
@@ -510,13 +518,15 @@ var
 
   function HalfSizeSampleMatches(X, Y: Integer): Boolean;
   var
+    Index: Integer;
     A, B, C, D, Actual: TPIXEL_RGBA;
   begin
-    A := Transparent[Y * W + X];
-    B := Transparent[Y * W + X + 1];
-    C := Transparent[(Y + 1) * W + X];
-    D := Transparent[(Y + 1) * W + X + 1];
-    Actual := Venue[(232 + Y div 2) * W + 195 + X div 2];
+    Index := SceneIndex(X, Y);
+    A := Transparent[Index];
+    B := Transparent[Index + 1];
+    C := Transparent[Index + W];
+    D := Transparent[Index + W + 1];
+    Actual := Venue[SceneIndex(195 + X / 2, 232 + Y / 2)];
     Result := (A.A = 255) and (B.A = 255) and (C.A = 255) and (D.A = 255) and
       (Actual.R = ((A.R + B.R + 1) div 2 + (C.R + D.R + 1) div 2 + 1) div 2) and
       (Actual.G = ((A.G + B.G + 1) div 2 + (C.G + D.G + 1) div 2 + 1) div 2) and
@@ -538,9 +548,9 @@ begin
   Check(HalfSizeSampleMatches(290, 230), 'The drum is not at the expected half-size position');
   Check(HalfSizeSampleMatches(532, 446), 'The balls were not scaled with the drum');
   Check(HalfSizeSampleMatches(590, 460), 'The tray was not scaled with the drum');
-  Check((Venue[486 * W + 85].G > 150) and (Venue[486 * W + 145].G < 120),
+  Check((Venue[SceneIndex(85, 486)].G > 150) and (Venue[SceneIndex(145, 486)].G < 120),
     'Table covering is missing the red and white stripes');
-  Check((Venue[516 * W + 144].G > 200) and (Venue[516 * W + 147].G < 120),
+  Check((Venue[SceneIndex(144, 516)].G > 200) and (Venue[SceneIndex(147, 516)].G < 120),
     'The front prize label did not fill its enlarged card');
   Check(SameFrame(Venue, Render(80)) and not SameFrame(Venue, Render(2.5)),
     'Background did not preserve the animation');
@@ -551,6 +561,7 @@ begin
   Effect^.Value := Ord(gvmTrayZoom);
   CloseTray := Render(80);
   Check(not SameFrame(CloseTray, Venue), 'The venue lost the tray zoom');
+  Check(CloseTray[SceneIndex(120, 500)].G > 200, 'The tray close-up clipped the lower part of the prize labels');
   Effect^.Value := Ord(gvmDrumThenTray);
   CloseDrum := Render(2.5);
   Check(SameFrame(CloseTray, Render(80)) and not SameFrame(CloseDrum, Render(2.5 + 0.1)),
@@ -579,7 +590,7 @@ var
   Mode: TGaraponViewMode;
   AudioStart: Int64;
   WideAudio, ShotAudio: TChannels;
-  Y, Channel: Integer;
+  Y, Index, Channel: Integer;
 begin
   Effect := Item('演出', 'select');
   Background := Item('背景', 'select');
@@ -608,11 +619,14 @@ begin
   Check(not SameFrame(AtStop, WideBraking) and not SameFrame(AtStop, AfterStop),
     'The cut or the ball motion after the stop was missing');
   for Y := 20 to 310 do
-    Check(CompareMem(@AtStop[Y * W + 40], @AfterStop[Y * W + 40], 250 * SizeOf(TPIXEL_RGBA)),
+  begin
+    Index := SceneIndex(40, Y);
+    Check(CompareMem(@AtStop[Index], @AfterStop[Index], 250 * GARAPON_BASE_DENSITY * SizeOf(TPIXEL_RGBA)),
       'The drum moved in the oblique shot');
+  end;
   Check(SameFrame(AtStop, Render(StopTime)) and (AtStop[0].A = 0),
     'Oblique shot did not restore on seek or lost transparency');
-  Check(AtStop[397 * W + 361].A = 0, 'The tray still shares the drum base');
+  Check(AtStop[SceneIndex(361, 397)].A = 0, 'The tray still shares the drum base');
 
   Background^.Value := 1;
   VenueBefore := Render(StopTime - 0.001);
@@ -621,10 +635,10 @@ begin
   Check(SameFrame(FinalVenue, Render(1000)) and not SameFrame(WithVenue, FinalVenue),
     'Oblique shot did not hold the final tray');
   for Pixel in WithVenue do Check(Pixel.A = 255, 'Oblique venue must fill the screen');
-  Check(WithVenue[300 * W + 600].G < 150,
+  Check(WithVenue[SceneIndex(600, 300)].G < 150,
     'The countertop edge is outside the expected range behind the tray');
-  Check((WithVenue[360 * W + 736].G > 205) and (WithVenue[360 * W + 749].G < 135) and
-    (WithVenue[430 * W + 695].G > 205) and (WithVenue[430 * W + 709].G < 135),
+  Check((WithVenue[SceneIndex(736, 360)].G > 205) and (WithVenue[SceneIndex(749, 360)].G < 135) and
+    (WithVenue[SceneIndex(695, 430)].G > 205) and (WithVenue[SceneIndex(709, 430)].G < 135),
     'The top stripes did not lean to the right in the oblique shot');
   if OutputDirectory <> '' then
   begin
@@ -637,6 +651,76 @@ begin
   Effect^.Value := Ord(gvmWide);
   Results^.Value := OriginalResults;
   Writeln('Oblique cut: drum stop, common audio timing, release, settling, seek and final hold OK.');
+end;
+
+procedure TestOutputScale(const OutputDirectory: string; StopTime: Double);
+var
+  Scale: PFILTER_ITEM_TRACK;
+  Effect, Background: PFILTER_ITEM_SELECT;
+  Wide, Enlarged, Other: TPixels;
+  SoftEdges, EnlargedEdges: Integer;
+
+  function SoftSilhouettePixels(const Pixels: TPixels): Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to SceneIndex(GARAPON_LEFT, 150) - 1 do
+      if (Pixels[I].A > 0) and (Pixels[I].A < 255) then Inc(Result);
+  end;
+
+begin
+  Scale := Item('描画拡大率 (%)', 'track');
+  Effect := Item('演出', 'select');
+  Background := Item('背景', 'select');
+  Check((Scale^.Value = 100) and (Scale^.S = 25) and (Scale^.E = 400) and
+    (Scale^.Step = 1), 'Wrong output scale setting');
+  Wide := Render(0);
+  SoftEdges := SoftSilhouettePixels(Wide);
+  Scale^.Value := 200;
+  Enlarged := Render(0, 3840, 2160);
+  EnlargedEdges := SoftSilhouettePixels(Enlarged);
+  // 輪郭の長さは約2倍。元画素を引き伸ばすと半透明の縁も厚くなる。
+  Check((EnlargedEdges > SoftEdges) and (EnlargedEdges < SoftEdges * 3),
+    Format('Enlargement did not preserve a narrow antialiased edge (%d to %d pixels)',
+      [SoftEdges, EnlargedEdges]));
+  Check((Enlarged[0].A = 0) and (Enlarged[SceneIndex(DRUM_X, DRUM_Y + GARAPON_SCENE_Y_OFFSET)].A = 255),
+    'Enlargement changed the transparent canvas or drum position');
+  if OutputDirectory <> '' then
+    SavePNG(Enlarged, IncludeTrailingPathDelimiter(OutputDirectory) + '25_waiting_200pct.png');
+
+  Effect^.Value := Ord(gvmTrayZoom);
+  Background^.Value := 1;
+  Other := Render(80, 3840, 2160);
+  Check((Other[0].A = 255) and (Other[SceneIndex(120, 500)].G > 200),
+    'The scaled tray close-up lost the background or the prize labels');
+  if OutputDirectory <> '' then
+    SavePNG(Other, IncludeTrailingPathDelimiter(OutputDirectory) + '26_venue_tray_zoom_200pct.png');
+  Effect^.Value := Ord(gvmObliqueTray);
+  Other := Render(StopTime, 3840, 2160);
+  Check((Other[0].A = 255) and not SameFrame(Other, Render(StopTime + 0.45, 3840, 2160)),
+    'The scaled oblique shot lost the background or the ball motion');
+  Check(SameFrame(Other, Render(StopTime, 3840, 2160)), 'Scaled oblique shot changed on seek');
+  if OutputDirectory <> '' then
+    SavePNG(Other, IncludeTrailingPathDelimiter(OutputDirectory) + '27_oblique_venue_200pct.png');
+  Background^.Value := 0;
+  Effect^.Value := Ord(gvmWide);
+  Check(SameFrame(Enlarged, Render(0, 3840, 2160)), 'Changing view altered the cached output');
+
+  Scale^.Value := 150;
+  Other := Render(0, 2880, 1620);
+  Check((Other[0].A = 0) and (Other[SceneIndex(DRUM_X, DRUM_Y + GARAPON_SCENE_Y_OFFSET)].A = 255), 'Fractional scale lost coverage');
+  Scale^.Value := 25;
+  Other := Render(0, 480, 270);
+  Check((Other[0].A = 0) and (Other[SceneIndex(DRUM_X, DRUM_Y + GARAPON_SCENE_Y_OFFSET)].A = 255), 'Reduced scale lost coverage');
+  Scale^.Value := 500;
+  Other := Render(0, 7680, 4320);
+  Check((Other[0].A = 0) and (Other[SceneIndex(DRUM_X, DRUM_Y + GARAPON_SCENE_Y_OFFSET)].A = 255), 'Maximum scale lost coverage');
+  Scale^.Value := NaN;
+  Check(SameFrame(Wide, Render(0)), 'Invalid scale did not restore the default');
+  Scale^.Value := 100;
+  Writeln(Format('Output scale: 25-400%% size, alpha, seek and native silhouette (%d to %d pixels) OK.',
+    [SoftEdges, EnlargedEdges]));
 end;
 
 procedure TestPlugin(const OutputDirectory: string; ExpectSilent: Boolean);
@@ -704,29 +788,29 @@ begin
   AirborneWide := Render(FirstRelease + 0.13);
   StoppedWide := Render(4.00);
   FinalFrame := Render(80);
-  Check((AirborneWide[356 * W + 483].A = 255) and (StoppedWide[356 * W + 483].A = 0),
+  Check((AirborneWide[SceneIndex(483, 356)].A = 255) and (StoppedWide[SceneIndex(483, 356)].A = 0),
     'Rendered ball was not visible outside the outlet before the drum stopped');
   SinCos(DRUM_IDLE_ANGLE, Sine, Cosine);
   MouthX := EXIT_X;
   MouthY := EXIT_Y;
   RotateDrumPoint(MouthX, MouthY, Sine, Cosine);
-  I := Floor(MouthY + GARAPON_SCENE_Y_OFFSET) * W + Floor(MouthX);
+  I := SceneIndex(MouthX, MouthY + GARAPON_SCENE_Y_OFFSET);
   Check((Start[I].A = 255) and (Start[I].R < 80) and
     CompareMem(@Start[I], @StoppedWide[I], SizeOf(TPIXEL_RGBA)),
     'Recessed outlet did not return to the left-down position');
-  Check(Start[369 * W + 157].A = 0, 'Outlet extends beyond the drum rim');
-  I := 384 * W + 270;
+  Check(Start[SceneIndex(157, 369)].A = 0, 'Outlet extends beyond the drum rim');
+  I := SceneIndex(270, 384);
   Check((Start[I].A = 255) and (Start[I].B > Start[I].R) and
     CompareMem(@Start[I], @Turning[I], SizeOf(TPIXEL_RGBA)),
     'Front metal support was not fixed in front of the rotating drum');
   Check(Start[0].A = 0, 'Background is not transparent');
-  Check((Start[444 * W + 600].A = 0) and (Start[449 * W + 600].A = 255) and
-    (Start[449 * W + 472].A = 0) and (Start[459 * W + 600].A = 255),
+  Check((Start[SceneIndex(600, 444)].A = 0) and (Start[SceneIndex(600, 449)].A = 255) and
+    (Start[SceneIndex(472, 449)].A = 0) and (Start[SceneIndex(600, 459)].A = 255),
     'The tray must have a shallow floor with tapered sides');
-  I := 449 * W + Round(TRAY_BALL_X);
+  I := SceneIndex(TRAY_BALL_X, 449);
   Check(not CompareMem(@Start[I], @FinalFrame[I], SizeOf(TPIXEL_RGBA)),
     'The final ball must be drawn in front of the tray floor');
-  I := 455 * W + Round(TRAY_BALL_X);
+  I := SceneIndex(TRAY_BALL_X, 455);
   Check(CompareMem(@Start[I], @FinalFrame[I], SizeOf(TPIXEL_RGBA)),
     'The front rim must cover the lower edge of the final ball');
   Check(SameFrame(Start, Render(0.99)) and not SameFrame(Start, Turning), 'Start waiting or rotation failed');
@@ -798,7 +882,7 @@ begin
   ResultsItem^.Value := '10';
   WhiteBall := Render(GlintTime);
   // 玉の輪郭の外へ広がる着地の光を調べる。
-  I := 430 * W + 502;
+  I := SceneIndex(502, 430);
   Check((GoldGlint[I].R > WhiteBall[I].R + 8) and (SilverGlint[I].B > WhiteBall[I].B + 8),
     'Landing glint did not appear exclusively for the metallic balls');
   ResultsItem^.Value := '1';
@@ -843,6 +927,7 @@ begin
   ResultsItem^.Value := DefaultResults;
   TestVenue(OutputDirectory);
   TestObliqueCut(OutputDirectory, FirstRelease, 1 + Timing.SpinTime);
+  TestOutputScale(OutputDirectory, 1 + Timing.SpinTime);
   Writeln('AUF2 image callbacks: transparent output, seek, invalid input, palette changes and final tray OK.');
 
   Clock := TStopwatch.StartNew;

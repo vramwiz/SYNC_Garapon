@@ -17,7 +17,7 @@ function GetGaraponFilterTable: PFILTER_PLUGIN_TABLE;
 implementation
 
 uses
-  System.SysUtils, System.SyncObjs, Winapi.Windows, PluginFilterTable,
+  System.Math, System.SysUtils, System.SyncObjs, Winapi.Windows, PluginFilterTable,
   Garapon_Timeline, Garapon_Camera, Garapon_Renderer, Garapon_Audio, Garapon_Parameters;
 
 type
@@ -25,8 +25,9 @@ type
   private
     FLock: TCriticalSection;
     FRenderer: TGaraponRenderer;
+    FRenderDensity: Integer;
   public
-    // 1エフェクトで共有する描画器とロックの寿命を管理する。
+    // 1エフェクトのロックと、描画時に必要な解像度で生成する描画器の寿命を管理する。
     constructor Create;
     destructor Destroy; override;
     // 今回のホスト呼び出しへ画像を渡す。ホストのポインターは呼び出し中だけ借用する。
@@ -40,7 +41,6 @@ constructor TGaraponSession.Create;
 begin
   inherited Create;
   FLock := TCriticalSection.Create;
-  FRenderer := TGaraponRenderer.Create;
 end;
 
 destructor TGaraponSession.Destroy;
@@ -56,17 +56,33 @@ var
   Palette: TGaraponPalette;
   State: TGaraponFrame;
   Camera: TGaraponCamera;
+  ShowBackground: Boolean;
+  OutputScale: Double;
+  Density, Width, Height: Integer;
   Pixels: PPIXEL_RGBA;
 begin
   Timeline := ReadTimeline;
   Palette := ReadPalette;
   State := EvaluateFrame(Timeline, Video^.Object_^.Time);
   Camera := EvaluateCamera(Timeline, State, ReadViewMode);
+  ShowBackground := ReadShowBackground;
+  OutputScale := ReadOutputScale;
+  Width := Round(GARAPON_OUTPUT_WIDTH * OutputScale);
+  Height := Round(GARAPON_OUTPUT_HEIGHT * OutputScale);
+  // 部品の解像度は4K相当までの整数倍とし、倍率の変化で再生成する頻度とメモリ使用量を抑える。
+  Density := Min(2 * GARAPON_BASE_DENSITY, Ceil(GARAPON_BASE_DENSITY * OutputScale));
   FLock.Acquire;
   try
-    Pixels := FRenderer.Render(Palette, State, Camera, Timeline.GradeCount, ReadShowBackground);
+    if (FRenderer = nil) or (FRenderDensity <> Density) then
+    begin
+      FreeAndNil(FRenderer);
+      FRenderer := TGaraponRenderer.Create(Density);
+      FRenderDensity := Density;
+    end;
+    Pixels := FRenderer.Render(Palette, State, Camera, Timeline.GradeCount, ShowBackground,
+      Width, Height);
     // ホストのコピーが終わるまで、同じ描画器によるバッファの上書きを防ぐ。
-    Video^.SetImageData(Pixels, GARAPON_WIDTH, GARAPON_HEIGHT);
+    Video^.SetImageData(Pixels, Width, Height);
     Result := 1;
   finally
     FLock.Release;
@@ -120,7 +136,7 @@ begin
   if not TableReady then
   begin
     SetupPluginTable(FILTER_FLAG_VIDEO or FILTER_FLAG_AUDIO or FILTER_FLAG_INPUT or
-      FILTER_FLAG_USERDATA, '福引き演出', 'SYNC', '福引き演出 / SYNC_Garapon v1.0.2',
+      FILTER_FLAG_USERDATA, '福引き演出', 'SYNC', '福引き演出 / SYNC_Garapon v1.0.3',
       GaraponVideo, GaraponAudio);
     RegisterGaraponParameters;
     GetPluginTable^.Func_Create := CreateGarapon;

@@ -18,13 +18,15 @@ function ReadPalette: TGaraponPalette;
 function ReadViewMode: TGaraponViewMode;
 // 背景の選択値を読む。未指定・未知の値は透明背景として扱う。
 function ReadShowBackground: Boolean;
+// 画像出力の倍率を返す。100% は 1.0。
+function ReadOutputScale: Double;
 
 implementation
 
 uses System.Math, AviUtl2FilterTypes, PluginFilterTable;
 
 type
-  TTrackId = (tiGrades, tiStart, tiTurnTime, tiTurns, tiPause);
+  TTrackId = (tiGrades, tiStart, tiTurnTime, tiTurns, tiPause, tiOutputScale);
   TTrackDefinition = record
     Name: PWideChar;
     Initial, Lowest, Highest, Step: Double;
@@ -36,7 +38,8 @@ const
     (Name: '開始待ち時間'; Initial: 1; Lowest: 0; Highest: 600; Step: 0.01),
     (Name: '1回転の時間'; Initial: 1; Lowest: 0.01; Highest: 60; Step: 0.01),
     (Name: '回転数'; Initial: 3; Lowest: 1; Highest: 100; Step: 1),
-    (Name: '排出後待ち時間'; Initial: 2; Lowest: 0; Highest: 600; Step: 0.01)
+    (Name: '排出後待ち時間'; Initial: 2; Lowest: 0; Highest: 600; Step: 0.01),
+    (Name: '描画拡大率 (%)'; Initial: 100; Lowest: 25; Highest: 400; Step: 1)
   );
   ColorNames: array[TGaraponPart] of PWideChar =
     ('抽選器本体', '本体の縁・装飾', '台座', 'ハンドル', '受け皿');
@@ -79,6 +82,7 @@ begin
   RegisterTrack(tiGrades);
   AddSelect(EffectItem, '演出', Ord(gvmWide), @EffectOptions[0]);
   AddSelect(BackgroundItem, '背景', 0, @BackgroundOptions[0]);
+  RegisterTrack(tiOutputScale);
   AddGroup(TimeGroup, '時間設定', 1);
   for Track := tiStart to tiPause do RegisterTrack(Track);
   AddGroup(ColorGroup, '抽選器の配色', 0);
@@ -127,6 +131,11 @@ end;
 function ReadShowBackground: Boolean;
 begin
   Result := BackgroundItem.Value = 1;
+end;
+
+function ReadOutputScale: Double;
+begin
+  Result := ReadTrack(tiOutputScale) / 100;
 end;
 
 end.

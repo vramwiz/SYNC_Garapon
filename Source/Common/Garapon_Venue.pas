@@ -11,7 +11,7 @@ uses Garapon_Raster;
 const
   GARAPON_TABLE_FRONT_Y = 484;
 
-// 呼出側所有の780×520サーフェスを不透明な会場で塗る。
+// 呼出側所有の16:9のシーンサーフェスを不透明な会場で塗る。
 procedure DrawGaraponVenue(Surface: TGaraponSurface);
 // 傾ける前の会場を呼出側のサーフェスに描く。TableDepthScale は天板の奥行き倍率。
 // StepX・StepY は元画像の画素間隔、EdgeTilt・DepthTilt は出力上の机の縁と奥行きの勾配。
@@ -28,6 +28,7 @@ const
   StripeCount = 12;
   CounterFrontLeft = 24;
   CounterFrontRight = 776;
+  StripeWidth = (CounterFrontRight - CounterFrontLeft) / StripeCount;
   CounterDepth = 55;
 
 procedure Box(Surface: TGaraponSurface; Left, Top, Right, Bottom: Double; const Paint: TPaint);
@@ -47,8 +48,14 @@ var
   Bits: Pointer;
   Pixels: PCardinal;
   Bounds: TRect;
-  X, Y: Integer;
+  X, Y, Density: Integer;
 begin
+  Density := Surface.Density;
+  if FontHeight = 0 then FontHeight := Height - 10;
+  Width := Width * Density;
+  Height := Height * Density;
+  Left := (Left - Surface.OriginX) * Density;
+  Top := (Top - Surface.OriginY) * Density;
   DC := CreateCompatibleDC(0);
   if DC = 0 then Exit;
   Bitmap := 0;
@@ -70,8 +77,7 @@ begin
 
     // DIB の白文字を被覆率として使い、背景と同じ描画色の合成を通す。
     FillChar(Bits^, Width * Height * SizeOf(Cardinal), 0);
-    if FontHeight = 0 then FontHeight := Height - 10;
-    Font := CreateFontW(-FontHeight, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
+    Font := CreateFontW(-FontHeight * Density, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
       DEFAULT_PITCH or FF_SWISS, 'Yu Gothic UI');
     if Font <> 0 then PreviousFont := SelectObject(DC, Font);
@@ -146,12 +152,15 @@ var
   I, X: Integer;
 begin
   // 塗り境界をキャンバスの外へ置き、全景の四辺を不透明にする。
-  Box(Surface, -1, -1, GARAPON_WIDTH + 1, GARAPON_HEIGHT + 1, Gradient($C5C7B5, $6A766F));
-  Box(Surface, -2, 370, 782, 522, Gradient($BCA58C, $827060));
-  Surface.Polygon([PointF(-2, -2), PointF(782, -2), PointF(782, 32),
-    PointF(466, 89), PointF(147, 94), PointF(-2, 63)], Gradient($566A63, $91A092));
-  Surface.Stroke(PointF(-6, 52), PointF(145, 92), 2, Solid($DBD6BF));
-  Surface.Stroke(PointF(469, 88), PointF(786, 31), 2, Solid($DED6BB));
+  Box(Surface, GARAPON_LEFT - 1, GARAPON_TOP - 1, GARAPON_RIGHT + 1, GARAPON_BOTTOM + 1,
+    Gradient($C5C7B5, $6A766F));
+  Box(Surface, GARAPON_LEFT - 2, 370, GARAPON_RIGHT + 2, GARAPON_BOTTOM + 2,
+    Gradient($BCA58C, $827060));
+  Surface.Polygon([PointF(GARAPON_LEFT - 2, GARAPON_TOP - 2),
+    PointF(GARAPON_RIGHT + 2, GARAPON_TOP - 2), PointF(GARAPON_RIGHT + 2, 16),
+    PointF(466, 89), PointF(147, 94), PointF(GARAPON_LEFT - 2, 44)], Gradient($566A63, $91A092));
+  Surface.Stroke(PointF(GARAPON_LEFT - 6, 43), PointF(145, 92), 2, Solid($DBD6BF));
+  Surface.Stroke(PointF(469, 88), PointF(GARAPON_RIGHT + 6, 15), 2, Solid($DED6BB));
   Surface.Stroke(PointF(147, 92), PointF(469, 88), 2, Solid($E5DFC9));
   for I := 0 to 2 do
   begin
@@ -161,22 +170,22 @@ begin
   end;
 
   // 奥の店先。窓と庇の明暗を抑え、抽選器の輪郭を読み取りやすくする。
-  Box(Surface, -2, 104, 190, 382, Gradient($BAA48A, $877562));
-  Box(Surface, 14, 162, 145, 353, Gradient($577769, $9DA28E));
-  for I := 0 to 2 do
+  Box(Surface, GARAPON_LEFT - 2, 104, 190, 382, Gradient($BAA48A, $877562));
+  Box(Surface, GARAPON_LEFT + 14, 162, 145, 353, Gradient($577769, $9DA28E));
+  for I := -2 to 2 do
   begin
     X := 19 + I * 42;
     Box(Surface, X, 178, X + 37, 330, Gradient($C6D2B8, $849688));
     Surface.Stroke(PointF(X + 1, 243), PointF(X + 36, 243), 1.3, Solid($888A77));
   end;
-  Surface.Polygon([PointF(-2, 127), PointF(146, 127), PointF(167, 169), PointF(-2, 169)],
-    Gradient($789581, $4D6F5E));
-  Box(Surface, -2, 169, 167, 179, Gradient($627D69, $435D50));
+  Surface.Polygon([PointF(GARAPON_LEFT - 2, 127), PointF(146, 127),
+    PointF(167, 169), PointF(GARAPON_LEFT - 2, 169)], Gradient($789581, $4D6F5E));
+  Box(Surface, GARAPON_LEFT - 2, 169, 167, 179, Gradient($627D69, $435D50));
   Box(Surface, 155, 113, 188, 369, Gradient($B9AE95, $8A8370));
   Surface.Stroke(PointF(163, 116), PointF(163, 364), 2, Solid($CAC1A7));
   DrawMiddleShop(Surface);
-  for I := 0 to 5 do
-    Surface.Stroke(PointF(44 + I * 131, 519), PointF(265 + I * 42, 371), 0.8,
+  for I := -1 to 6 do
+    Surface.Stroke(PointF(44 + I * 131, GARAPON_BOTTOM + 1), PointF(265 + I * 42, 371), 0.8,
       Solid($908C7C));
 end;
 
@@ -269,7 +278,7 @@ end;
 procedure DrawCounter(Surface: TGaraponSurface; DepthScale: Integer; BackLeft, BackRight: Double);
 const
   EdgeY = GARAPON_TABLE_FRONT_Y;
-  HemY = GARAPON_HEIGHT + 2;
+  HemY = GARAPON_BOTTOM + 2;
 var
   I, BackY: Integer;
   BackX, NextBackX, FrontX, NextFrontX: Double;
@@ -277,12 +286,12 @@ var
 begin
   BackY := EdgeY - CounterDepth * DepthScale;
   // 天板の奥行きとシートの垂れを、手前の同じ縞位置でつなぐ。
-  for I := 0 to StripeCount - 1 do
+  for I := -1 to StripeCount do
   begin
     BackX := BackLeft + (BackRight - BackLeft) * I / StripeCount;
     NextBackX := BackLeft + (BackRight - BackLeft) * (I + 1) / StripeCount;
-    FrontX := CounterFrontLeft + (CounterFrontRight - CounterFrontLeft) * I / StripeCount;
-    NextFrontX := CounterFrontLeft + (CounterFrontRight - CounterFrontLeft) * (I + 1) / StripeCount;
+    FrontX := CounterFrontLeft + StripeWidth * I;
+    NextFrontX := CounterFrontLeft + StripeWidth * (I + 1);
     if Odd(I) then
     begin
       TopPaint := Gradient($F35C4F, $CA302F);
@@ -301,7 +310,8 @@ begin
     Surface.Polygon([PointF(NextFrontX - 6, EdgeY + 1), PointF(NextFrontX, EdgeY + 1),
       PointF(NextFrontX - 1, HemY), PointF(NextFrontX - 10, HemY)], FoldPaint);
   end;
-  Surface.Stroke(PointF(CounterFrontLeft + 1, EdgeY), PointF(CounterFrontRight - 1, EdgeY),
+  Surface.Stroke(PointF(CounterFrontLeft - StripeWidth + 1, EdgeY),
+    PointF(CounterFrontRight + StripeWidth - 1, EdgeY),
     0.6, Solid($DAC3AD));
 end;
 

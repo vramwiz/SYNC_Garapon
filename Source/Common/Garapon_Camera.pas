@@ -9,8 +9,18 @@ interface
 uses Garapon_Timeline;
 
 const
-  GARAPON_WIDTH = 780;
-  GARAPON_HEIGHT = 520;
+  // 既存の部品座標と構図の中心を保ち、外側に16:9の描画範囲を取る。
+  GARAPON_WIDTH = 960;
+  GARAPON_HEIGHT = 540;
+  GARAPON_LEFT = -90;
+  GARAPON_TOP = -10;
+  GARAPON_RIGHT = GARAPON_LEFT + GARAPON_WIDTH;
+  GARAPON_BOTTOM = GARAPON_TOP + GARAPON_HEIGHT;
+  GARAPON_CENTER_X = GARAPON_LEFT + GARAPON_WIDTH div 2;
+  GARAPON_CENTER_Y = GARAPON_TOP + GARAPON_HEIGHT div 2;
+  GARAPON_BASE_DENSITY = 2;
+  GARAPON_OUTPUT_WIDTH = GARAPON_WIDTH * GARAPON_BASE_DENSITY;
+  GARAPON_OUTPUT_HEIGHT = GARAPON_HEIGHT * GARAPON_BASE_DENSITY;
   GARAPON_SCENE_Y_OFFSET = 20;
 
 type
@@ -20,6 +30,8 @@ type
     Oblique: Boolean; // 真なら中心・画素間隔の代わりに斜め専用の描画を使う。
     // 全景の表示範囲なら元の画素をそのまま出力できる。
     function IsWide: Boolean;
+    // 全景から受け皿へ寄るにつれて、会場の手前を含める割合（0..1）を返す。
+    function TrayFraming: Double;
   end;
 
 // 指定フレームの画面中心・画素間隔と、固定の斜めカットを使うかを返す。
@@ -31,7 +43,7 @@ implementation
 uses System.Math;
 
 const
-  WideView: TGaraponCamera = (CenterX: GARAPON_WIDTH / 2; CenterY: GARAPON_HEIGHT / 2; Step: 1; Oblique: False);
+  WideView: TGaraponCamera = (CenterX: GARAPON_CENTER_X; CenterY: GARAPON_CENTER_Y; Step: 1; Oblique: False);
   TrayView: TGaraponCamera = (CenterX: 585; CenterY: 380; Step: 1 / 2.1; Oblique: False);
   OutletView: TGaraponCamera = (CenterX: 476; CenterY: 313; Step: 0.49; Oblique: False);
   DrumView: TGaraponCamera = (CenterX: 295; CenterY: 235; Step: 0.78; Oblique: False);
@@ -46,6 +58,11 @@ function SmoothProgress(T: Double): Double; inline;
 begin
   T := EnsureRange(T, 0.0, 1.0);
   Result := T * T * (3 - 2 * T);
+end;
+
+function TGaraponCamera.TrayFraming: Double;
+begin
+  Result := SmoothProgress((CenterY - WideView.CenterY) / (TrayView.CenterY - WideView.CenterY));
 end;
 
 function BlendView(const A, B: TGaraponCamera; Weight: Double): TGaraponCamera;

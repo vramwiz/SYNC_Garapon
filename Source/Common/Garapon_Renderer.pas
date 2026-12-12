@@ -21,6 +21,7 @@ type
     FFace, FCrank, FSupport, FBackdrop, FStopped, FTrayLip, FFrame: TGaraponSurface;
     FVenue, FVenueFrame, FObliqueAssembly, FObliqueVenue: TGaraponSurface;
     FPalette: TGaraponPalette;
+    FDensity: Integer;
     FSideReady, FObliqueReady: Boolean;
     FOutput: TGaraponPixels;
     procedure BuildDrum;
@@ -35,14 +36,15 @@ type
       ClipToMouth: Boolean; DrumAngle: Double = 0; SinceLanding: Double = -1);
   public
     // エフェクト単位で画素バッファと部品キャッシュを確保・解放する。
-    constructor Create;
+    constructor Create(Density: Integer);
     destructor Destroy; override;
-    // 設定・抽選状態・構図を受け、780×520の非乗算RGBAを生成する。
+    // 設定・抽選状態・構図から指定寸法の非乗算RGBAを生成する。基準の画角は16:9。
     // 呼出側が同一描画器へのアクセスと、返した画素の取得を直列化する。
     // 通常の構図では ShowBackground が真の場合に縮小して会場に合成する。斜めカットは専用の構図を使う。
     // 戻り値は描画器のバッファを指し、次回の Render または破棄まで有効。
     function Render(const Palette: TGaraponPalette; const State: TGaraponFrame;
-      const Camera: TGaraponCamera; GradeCount: Integer; ShowBackground: Boolean): PPIXEL_RGBA;
+      const Camera: TGaraponCamera; GradeCount: Integer; ShowBackground: Boolean;
+      Width, Height: Integer): PPIXEL_RGBA;
   end;
 
 implementation
@@ -67,7 +69,7 @@ const
   SUPPORT_HEIGHT = 250;
   LIP_LEFT = 465;
   LIP_TOP = 431;
-  VENUE_ASSEMBLY_LEFT = GARAPON_WIDTH div 4;
+  VENUE_ASSEMBLY_LEFT = GARAPON_CENTER_X div 2;
   VENUE_ASSEMBLY_TOP = 232; // 半分に縮めた台座の接地面を机の縁より奥へ置く
   PRIZE_COLORS: array[3..9] of Cardinal =
     ($D52E32, $266CD7, $299C58, $F9E134, $884ACB, $EF7828, $ED74AF);
@@ -121,16 +123,22 @@ begin
   Surface.Polygon(Outline, Paint);
 end;
 
-constructor TGaraponRenderer.Create;
+function CreateSceneSurface(Density: Integer): TGaraponSurface;
+begin
+  Result := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT, Density, GARAPON_LEFT, GARAPON_TOP);
+end;
+
+constructor TGaraponRenderer.Create(Density: Integer);
 begin
   inherited Create;
-  FFace := TGaraponSurface.Create(SPRITE_SIZE, SPRITE_SIZE);
-  FCrank := TGaraponSurface.Create(CRANK_SIZE, CRANK_SIZE);
-  FSupport := TGaraponSurface.Create(SUPPORT_WIDTH, SUPPORT_HEIGHT);
-  FBackdrop := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
-  FStopped := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
-  FTrayLip := TGaraponSurface.Create(281, 35);
-  FFrame := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
+  FDensity := Density;
+  FFace := TGaraponSurface.Create(SPRITE_SIZE, SPRITE_SIZE, Density);
+  FCrank := TGaraponSurface.Create(CRANK_SIZE, CRANK_SIZE, Density);
+  FSupport := TGaraponSurface.Create(SUPPORT_WIDTH, SUPPORT_HEIGHT, Density);
+  FBackdrop := CreateSceneSurface(Density);
+  FStopped := CreateSceneSurface(Density);
+  FTrayLip := TGaraponSurface.Create(281, 35, Density);
+  FFrame := CreateSceneSurface(Density);
 end;
 
 destructor TGaraponRenderer.Destroy;
@@ -272,34 +280,35 @@ const
   SlotCenters: array[0..2] of Integer = (78, 113, 148);
 var
   X, Y, Slot: Integer;
-  Progress, Across, HalfWidth, Gap, SlotY, Edge, Bevel, Shine: Double;
+  YCenter, Progress, Across, HalfWidth, Gap, SlotY, Edge, Bevel, Shine: Double;
   Color: Cardinal;
 begin
   FSupport.Clear;
   FSupport.Ellipse(CenterX + 1, FootY + 1, 63, 2.8, Solid($241F1B), 0.42);
 
   // 固定側の鋳物。細い胴から左右の脚へ広げ、脚の間と肉抜き穴から木目を見せる。
-  for Y := PivotY to FootY do
+  for Y := PivotY * FDensity to (FootY + 1) * FDensity - 1 do
   begin
-    Progress := EnsureRange((Y + 0.5 - 67) / (FootY - 67), 0.0, 1.0);
+    YCenter := (Y + 0.5) / FDensity;
+    Progress := EnsureRange((YCenter - 67) / (FootY - 67), 0.0, 1.0);
     HalfWidth := 21 + 33 * Sqr(Progress);
-    Gap := 30 * Sqrt(Max(0.0, (Y + 0.5 - 180) / (FootY - 180)));
+    Gap := 30 * Sqrt(Max(0.0, (YCenter - 180) / (FootY - 180)));
     for Slot in SlotCenters do
     begin
-      SlotY := Abs(Y + 0.5 - Slot) / 10;
+      SlotY := Abs(YCenter - Slot) / 10;
       if SlotY < 1 then Gap := 9 * (1 - SlotY);
     end;
-    for X := Floor(CenterX - HalfWidth) to Ceil(CenterX + HalfWidth) do
+    for X := Floor((CenterX - HalfWidth) * FDensity) to Ceil((CenterX + HalfWidth) * FDensity) do
     begin
-      Across := X + 0.5 - CenterX;
+      Across := (X + 0.5) / FDensity - CenterX;
       Edge := HalfWidth - Abs(Across);
       if Gap > 0 then Edge := Min(Edge, Abs(Across) - Gap);
-      if Edge <= -0.5 then Continue;
+      if Edge * FDensity <= -0.5 then Continue;
       Bevel := EnsureRange(Edge / 3.1, 0.0, 1.0);
       Shine := Exp(-18 * Sqr(Across / HalfWidth + 0.44));
       Color := MixColor($9EAAAF, $D8DEDF, 0.60 * Shine);
       Color := MixColor($4A565C, Color, Bevel);
-      FSupport.Blend(X, Y, Color, Edge + 0.5);
+      FSupport.Blend(X, Y, Color, Edge * FDensity + 0.5);
     end;
   end;
 
@@ -365,7 +374,7 @@ procedure DrawLandingGlint(Surface: TGaraponSurface; X, Y, SinceLanding: Double;
 const
   Duration = 0.26;
 var
-  PX, PY: Integer;
+  PX, PY, Density: Integer;
   T, Pulse, RX, RY, DX, DY, AlongX, AlongY, Horizontal, Vertical: Double;
 begin
   if (SinceLanding <= 0) or (SinceLanding >= Duration) then Exit;
@@ -374,20 +383,23 @@ begin
   RX := 5.0 + 4.0 * Pulse;
   RY := 7.6 + 4.8 * Pulse;
   Surface.Ellipse(X, Y, 5.2 + 2.5 * Pulse, 5.2 + 2.5 * Pulse, Solid(Paint.Glow), 0.18 * Pulse);
-  for PY := Floor(Y - RY) to Ceil(Y + RY) do
+  Density := Surface.Density;
+  X := X - Surface.OriginX;
+  Y := Y - Surface.OriginY;
+  for PY := Floor((Y - RY) * Density) to Ceil((Y + RY) * Density) do
   begin
-    DY := Abs(PY + 0.5 - Y);
+    DY := Abs((PY + 0.5) / Density - Y);
     AlongY := Max(0.0, 1 - DY / RY);
-    for PX := Floor(X - RX) to Ceil(X + RX) do
+    for PX := Floor((X - RX) * Density) to Ceil((X + RX) * Density) do
     begin
-      DX := Abs(PX + 0.5 - X);
+      DX := Abs((PX + 0.5) / Density - X);
       AlongX := Max(0.0, 1 - DX / RX);
       Horizontal := AlongX * EnsureRange(1.7 * AlongX + 0.4 - DY, 0.0, 1.0);
       Vertical := AlongY * EnsureRange(1.8 * AlongY + 0.4 - DX, 0.0, 1.0);
       Surface.Blend(PX, PY, Paint.Highlight, Max(Horizontal, Vertical) * Pulse);
     end;
   end;
-  Surface.Ellipse(X, Y, 1.85, 1.85, Solid(Paint.Highlight), Pulse);
+  Surface.Ellipse(X + Surface.OriginX, Y + Surface.OriginY, 1.85, 1.85, Solid(Paint.Highlight), Pulse);
 end;
 
 procedure TGaraponRenderer.DrawBall(const Ball: TGaraponBall; GradeCount: Integer;
@@ -415,7 +427,7 @@ procedure TGaraponRenderer.PaintBall(Grade, GradeCount: Integer;
   CenterX, CenterY, Radius, SinceLanding: Double; const Clip: TBallClip);
 var
   X, Y: Integer;
-  U, V, Z, LengthSquared, Lighting, Gloss, Alpha: Double;
+  U, V, Z, LengthSquared, Lighting, Gloss, Alpha, PixelX, PixelY, PixelRadius, ClipX, ClipY: Double;
   Color: Cardinal;
   Metallic, ClipToMouth: Boolean;
   Paint: TMetalPaint;
@@ -430,16 +442,21 @@ begin
     Paint.Shadow := MixColor(Paint.Base, $12233C, 0.72);
   end;
   ClipToMouth := (Clip.NormalX <> 0) or (Clip.NormalY <> 0);
-  for Y := Floor(CenterY - Radius - 1) to Ceil(CenterY + Radius) do
-    for X := Floor(CenterX - Radius - 1) to Ceil(CenterX + Radius) do
+  PixelX := (CenterX - FFrame.OriginX) * FDensity;
+  PixelY := (CenterY - FFrame.OriginY) * FDensity;
+  PixelRadius := Radius * FDensity;
+  ClipX := (Clip.X - FFrame.OriginX) * FDensity;
+  ClipY := (Clip.Y - FFrame.OriginY) * FDensity;
+  for Y := Floor(PixelY - PixelRadius - 1) to Ceil(PixelY + PixelRadius) do
+    for X := Floor(PixelX - PixelRadius - 1) to Ceil(PixelX + PixelRadius) do
     begin
-      U := (X + 0.5 - CenterX) / Radius;
-      V := (Y + 0.5 - CenterY) / Radius;
+      U := (X + 0.5 - PixelX) / PixelRadius;
+      V := (Y + 0.5 - PixelY) / PixelRadius;
       LengthSquared := U * U + V * V;
-      Alpha := Min(1.0, (1 - Sqrt(LengthSquared)) * Radius + 0.5);
+      Alpha := Min(1.0, (1 - Sqrt(LengthSquared)) * PixelRadius + 0.5);
       if ClipToMouth then
-        Alpha := Min(Alpha, (X + 0.5 - Clip.X) * Clip.NormalX +
-          (Y + 0.5 - Clip.Y) * Clip.NormalY + 0.5);
+        Alpha := Min(Alpha, (X + 0.5 - ClipX) * Clip.NormalX +
+          (Y + 0.5 - ClipY) * Clip.NormalY + 0.5);
       if Alpha <= 0 then Continue;
       Z := Sqrt(Max(0.0, 1 - LengthSquared));
       if Metallic then Color := ShadeMetal(Paint, U, V, Z)
@@ -466,13 +483,13 @@ begin
   if Result <> nil then Exit;
 
   // 生成に成功した画像だけをキャッシュへ登録する。斜め用は FFrame を下描きに使う。
-  Result := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
+  Result := CreateSceneSurface(FDensity);
   try
     if Oblique then
     begin
       DrawGaraponVenueForSlantedView(FFrame, TableDepthScale, VenueStepX, VenueStepY,
         OBLIQUE_Y_TILT, ObliqueDepthTilt);
-      Result.CopySlantedView(FFrame, GARAPON_TABLE_FRONT_Y + (GARAPON_HEIGHT / 2 - TableEdgeY) * VenueStepY,
+      Result.CopySlantedView(FFrame, GARAPON_TABLE_FRONT_Y + (GARAPON_CENTER_Y - TableEdgeY) * VenueStepY,
         VenueStepX, VenueStepY, OBLIQUE_Y_TILT);
       FObliqueVenue := Result;
     end
@@ -503,7 +520,7 @@ var
 
 begin
   if FObliqueAssembly = nil then
-    FObliqueAssembly := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
+    FObliqueAssembly := CreateSceneSurface(FDensity);
   if not FObliqueReady then
   begin
     FObliqueAssembly.Clear;
@@ -514,7 +531,7 @@ begin
   if ShowBackground then
   begin
     FFrame.CopyFrom(Venue(True));
-    FFrame.Blit(FObliqueAssembly, 0, 0);
+    FFrame.Blit(FObliqueAssembly, GARAPON_LEFT, GARAPON_TOP);
   end
   else FFrame.CopyFrom(FObliqueAssembly);
 
@@ -524,11 +541,13 @@ begin
 end;
 
 function TGaraponRenderer.Render(const Palette: TGaraponPalette; const State: TGaraponFrame;
-  const Camera: TGaraponCamera; GradeCount: Integer; ShowBackground: Boolean): PPIXEL_RGBA;
+  const Camera: TGaraponCamera; GradeCount: Integer; ShowBackground: Boolean;
+  Width, Height: Integer): PPIXEL_RGBA;
 var
   I: Integer;
   Scene: TGaraponSurface;
   View: TGaraponCamera;
+  ExtraHeight: Double;
 begin
   if not CompareMem(@Palette[Low(TGaraponPart)], @FPalette[Low(TGaraponPart)], SizeOf(TGaraponPalette)) then
   begin
@@ -539,7 +558,7 @@ begin
   if Camera.Oblique then
   begin
     RenderOblique(State, GradeCount, ShowBackground);
-    FFrame.ExportPixels(FOutput);
+    FFrame.ExportView(FOutput, Width, Height, GARAPON_CENTER_X, GARAPON_CENTER_Y, 1);
     Exit(@FOutput[0]);
   end;
   if not FSideReady then
@@ -561,18 +580,23 @@ begin
   if ShowBackground then
   begin
     if FVenueFrame = nil then
-      FVenueFrame := TGaraponSurface.Create(GARAPON_WIDTH, GARAPON_HEIGHT);
+      FVenueFrame := CreateSceneSurface(FDensity);
     FVenueFrame.CopyFrom(Venue(False));
-    FVenueFrame.BlitHalfSize(FFrame, VENUE_ASSEMBLY_LEFT, VENUE_ASSEMBLY_TOP);
+    FVenueFrame.BlitHalfSize(FFrame, VENUE_ASSEMBLY_LEFT + GARAPON_LEFT div 2,
+      VENUE_ASSEMBLY_TOP + GARAPON_TOP div 2);
     Scene := FVenueFrame;
     // 全景の中心を保ち、寄るほど机上の抽選器へ中心を移す。
     View.CenterX := VENUE_ASSEMBLY_LEFT + Camera.CenterX * 0.5;
-    View.CenterY := GARAPON_HEIGHT / 4 + Camera.CenterY * 0.5 +
-      (VENUE_ASSEMBLY_TOP - GARAPON_HEIGHT / 4) * (1 - Camera.Step);
+    View.CenterY := GARAPON_CENTER_Y / 2 + Camera.CenterY * 0.5 +
+      (VENUE_ASSEMBLY_TOP - GARAPON_CENTER_Y / 2) * (1 - Camera.Step);
     View.CenterY := Max(View.CenterY, GARAPON_TABLE_FRONT_Y - GARAPON_HEIGHT * View.Step / 2);
+    // 受け皿に寄る構図は上端を保ったまま手前側へ広げ、景品札の下端まで収める。
+    ExtraHeight := Max(0.0, GARAPON_BOTTOM - (View.CenterY + GARAPON_HEIGHT * View.Step / 2))
+      * Camera.TrayFraming;
+    View.CenterY := View.CenterY + ExtraHeight / 2;
+    View.Step := View.Step + ExtraHeight / GARAPON_HEIGHT;
   end;
-  if View.IsWide then Scene.ExportPixels(FOutput)
-  else Scene.ExportView(FOutput, View.CenterX, View.CenterY, View.Step);
+  Scene.ExportView(FOutput, Width, Height, View.CenterX, View.CenterY, View.Step);
   Result := @FOutput[0];
 end;
 

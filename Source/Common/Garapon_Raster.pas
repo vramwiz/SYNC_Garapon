@@ -17,35 +17,39 @@ type
   end;
   TGaraponSurface = class
   private
-    FWidth, FHeight: Integer;
+    FWidth, FHeight, FDensity, FOriginX, FOriginY: Integer;
     FPixels: TGaraponPixels;
     procedure Put(X, Y: Integer; const Pixel: TPIXEL_RGBA); inline;
+    procedure ExportPixels(var Pixels: TGaraponPixels);
   public
-    // 正の画像寸法を受け取り、サーフェスが所有する透明なバッファを確保する。
-    constructor Create(Width, Height: Integer);
+    // 基準寸法を Density 倍の画素数で確保する。Origin は左上に対応する基準座標。
+    // バッファはサーフェスが所有する。
+    constructor Create(Width, Height, Density: Integer; OriginX: Integer = 0; OriginY: Integer = 0);
+    property Density: Integer read FDensity;
+    property OriginX: Integer read FOriginX;
+    property OriginY: Integer read FOriginY;
     // 同じ寸法の画像から画素だけを複製する。参照元の所有権は呼出側に残る。
     procedure CopyFrom(Source: TGaraponSurface);
-    // 別画像の中心から StepX・StepY の画素間隔で再サンプルし、
+    // 同じ Density の元画像を、基準座標 CenterY と画素間隔の比 StepX・StepY で再サンプルし、
     // 出力で右へ1画素進むごとに像を下へ Tilt 画素ずらす。元画像は呼出側が所有する。
     procedure CopySlantedView(Source: TGaraponSurface; CenterY, StepX, StepY, Tilt: Double);
     // 確保済みの画素を透明に戻す。
     procedure Clear;
-    // 画像内の画素にRGBと被覆率（0..1）を source-over 合成する。
+    // ラスター上の実画素にRGBと被覆率（0..1）を source-over 合成する。
     procedure Blend(X, Y: Integer; Color: Cardinal; Alpha: Double); inline;
-    // 画素座標で指定された凸多角形、楕円、丸端の線をサーフェスへ描く。
+    // 基準座標で指定された形状を、Density 倍の解像度でラスタライズする。
     procedure Polygon(const Points: array of TPointF; const Paint: TPaint);
     procedure Ellipse(CX, CY, RX, RY: Double; const Paint: TPaint; Opacity: Double = 1);
     procedure Stroke(const A, B: TPointF; Radius: Double; const Paint: TPaint);
-    // 元画像の左上を指定位置に置く。元のサーフェスは呼出側が所有する。
+    // 同じ Density の画像を、基準座標で指定した左上に置く。
     procedure Blit(Source: TGaraponSurface; Left, Top: Integer);
-    // 元画像の2×2画素を平均し、半分の幅・高さで指定位置に合成する。
+    // 同じ Density の元画像を半分に縮め、基準座標で指定した左上に合成する。
     procedure BlitHalfSize(Source: TGaraponSurface; Left, Top: Integer);
-    // 元画像の中央を CX,CY に置き、ラジアンで時計回りに回転して合成する。
+    // 同じ Density の元画像を基準座標 CX,CY を中心に、ラジアンで時計回りに回転して合成する。
     procedure Rotated(Source: TGaraponSurface; CX, CY, Radius, Angle: Double);
-    // 非乗算RGBAを呼出側所有の配列へ書き出す。
-    procedure ExportPixels(var Pixels: TGaraponPixels);
-    // 中心とサンプル間隔（元画像の画素単位）で表示範囲を拡大し、同寸の画像を書き出す。
-    procedure ExportView(var Pixels: TGaraponPixels; CenterX, CenterY, Step: Double);
+    // 指定の画角を Width×Height の非乗算RGBAで呼出側所有の配列へ書き出す。中心と間隔は基準座標。
+    procedure ExportView(var Pixels: TGaraponPixels; Width, Height: Integer;
+      CenterX, CenterY, Step: Double);
   end;
 
 // 0xRRGGBB の単色または上下2色から描画色を作る。Grain は木目の有無。
@@ -94,12 +98,15 @@ begin
   else Result := MixColor(Color, $FFF0CB, Amount);
 end;
 
-constructor TGaraponSurface.Create(Width, Height: Integer);
+constructor TGaraponSurface.Create(Width, Height, Density, OriginX, OriginY: Integer);
 begin
   inherited Create;
-  FWidth := Width;
-  FHeight := Height;
-  SetLength(FPixels, Width * Height);
+  FDensity := Density;
+  FOriginX := OriginX;
+  FOriginY := OriginY;
+  FWidth := Width * Density;
+  FHeight := Height * Density;
+  SetLength(FPixels, FWidth * FHeight);
 end;
 
 procedure TGaraponSurface.Clear;
@@ -159,7 +166,7 @@ procedure TGaraponSurface.Polygon(const Points: array of TPointF; const Paint: T
 var
   Normals: array[0..15] of record NX, NY, Offset: Double end;
   I, J, X, Y: Integer;
-  Left, Right, Top, Bottom, Area, Side, DX, DY, Scale, Distance, YCenter: Double;
+  Left, Right, Top, Bottom, Area, Side, DX, DY, Scale, Distance, YCenter, GrainX: Double;
   RowColor, Color: Cardinal;
 begin
   if (Length(Points) < 3) or (Length(Points) > Length(Normals)) then Exit;
@@ -177,6 +184,10 @@ begin
     J := I;
   end;
   if Abs(Area) < 1E-6 then Exit;
+  Left := (Left - FOriginX) * FDensity;
+  Right := (Right - FOriginX) * FDensity;
+  Top := (Top - FOriginY) * FDensity;
+  Bottom := (Bottom - FOriginY) * FDensity;
   Side := 1;
   if Area < 0 then Side := -1;
   J := High(Points);
@@ -187,7 +198,8 @@ begin
     Scale := Side / Max(1E-6, Sqrt(DX * DX + DY * DY));
     Normals[I].NX := -DY * Scale;
     Normals[I].NY := DX * Scale;
-    Normals[I].Offset := -Normals[I].NX * Points[J].X - Normals[I].NY * Points[J].Y;
+    Normals[I].Offset := (-Normals[I].NX * (Points[J].X - FOriginX) -
+      Normals[I].NY * (Points[J].Y - FOriginY)) * FDensity;
     J := I;
   end;
   for Y := Max(0, Floor(Top - 1)) to Min(FHeight - 1, Ceil(Bottom)) do
@@ -204,7 +216,11 @@ begin
       end;
       if Distance <= -0.5 then Continue;
       Color := RowColor;
-      if Paint.Grain then Color := WoodColor(Color, X + 0.5, YCenter - (X + 0.5) * Paint.GrainTilt);
+      if Paint.Grain then
+      begin
+        GrainX := (X + 0.5) / FDensity + FOriginX;
+        Color := WoodColor(Color, GrainX, YCenter / FDensity + FOriginY - GrainX * Paint.GrainTilt);
+      end;
       Blend(X, Y, Color, Distance + 0.5);
     end;
   end;
@@ -213,9 +229,13 @@ end;
 procedure TGaraponSurface.Ellipse(CX, CY, RX, RY: Double; const Paint: TPaint; Opacity: Double);
 var
   X, Y: Integer;
-  U, V, Dist, EdgeScale: Double;
+  U, V, Dist, EdgeScale, GrainX: Double;
   RowColor, Color: Cardinal;
 begin
+  CX := (CX - FOriginX) * FDensity;
+  CY := (CY - FOriginY) * FDensity;
+  RX := RX * FDensity;
+  RY := RY * FDensity;
   EdgeScale := Min(RX, RY);
   for Y := Max(0, Floor(CY - RY - 1)) to Min(FHeight - 1, Ceil(CY + RY)) do
   begin
@@ -227,7 +247,11 @@ begin
       Dist := 0.5 + (1 - Sqrt(U * U + V * V)) * EdgeScale;
       if Dist <= 0 then Continue;
       Color := RowColor;
-      if Paint.Grain then Color := WoodColor(Color, X + 0.5, Y + 0.5 - (X + 0.5) * Paint.GrainTilt);
+      if Paint.Grain then
+      begin
+        GrainX := (X + 0.5) / FDensity + FOriginX;
+        Color := WoodColor(Color, GrainX, (Y + 0.5) / FDensity + FOriginY - GrainX * Paint.GrainTilt);
+      end;
       Blend(X, Y, Color, Min(1.0, Dist) * Opacity);
     end;
   end;
@@ -236,22 +260,26 @@ end;
 procedure TGaraponSurface.Stroke(const A, B: TPointF; Radius: Double; const Paint: TPaint);
 var
   X, Y: Integer;
-  DX, DY, TX, TY, U, Top, Bottom, Span, Dist: Double;
+  AX, AY, Left, Right, DX, DY, TX, TY, U, Top, Bottom, Span, Dist: Double;
   Color: Cardinal;
 begin
-  DX := B.X - A.X;
-  DY := B.Y - A.Y;
+  AX := (A.X - FOriginX) * FDensity;
+  AY := (A.Y - FOriginY) * FDensity;
+  Radius := Radius * FDensity;
+  DX := (B.X - A.X) * FDensity;
+  DY := (B.Y - A.Y) * FDensity;
   Span := Max(1E-6, DX * DX + DY * DY);
-  Top := Min(A.Y, B.Y) - Radius;
-  Bottom := Max(A.Y, B.Y) + Radius;
+  Top := (Min(A.Y, B.Y) - FOriginY) * FDensity - Radius;
+  Bottom := (Max(A.Y, B.Y) - FOriginY) * FDensity + Radius;
+  Left := (Min(A.X, B.X) - FOriginX) * FDensity - Radius;
+  Right := (Max(A.X, B.X) - FOriginX) * FDensity + Radius;
   for Y := Max(0, Floor(Top - 1)) to Min(FHeight - 1, Ceil(Bottom)) do
   begin
-    TY := Y + 0.5 - A.Y;
+    TY := Y + 0.5 - AY;
     Color := MixColor(Paint.Top, Paint.Bottom, (Y + 0.5 - Top) / (Bottom - Top));
-    for X := Max(0, Floor(Min(A.X, B.X) - Radius - 1)) to
-      Min(FWidth - 1, Ceil(Max(A.X, B.X) + Radius)) do
+    for X := Max(0, Floor(Left - 1)) to Min(FWidth - 1, Ceil(Right)) do
     begin
-      TX := X + 0.5 - A.X;
+      TX := X + 0.5 - AX;
       U := EnsureRange((DX * TX + DY * TY) / Span, 0.0, 1.0);
       Dist := Sqrt(Sqr(TX - U * DX) + Sqr(TY - U * DY));
       Blend(X, Y, Color, Radius + 0.5 - Dist);
@@ -263,6 +291,8 @@ procedure TGaraponSurface.Blit(Source: TGaraponSurface; Left, Top: Integer);
 var
   X, Y, LastX, LastY, FirstX, P: Integer;
 begin
+  Left := (Left - FOriginX) * FDensity;
+  Top := (Top - FOriginY) * FDensity;
   FirstX := Max(0, -Left);
   LastX := Min(Source.FWidth, FWidth - Left) - 1;
   LastY := Min(Source.FHeight, FHeight - Top) - 1;
@@ -290,6 +320,8 @@ procedure TGaraponSurface.BlitHalfSize(Source: TGaraponSurface; Left, Top: Integ
 var
   X, Y, FirstX, LastX, LastY, P, Below: Integer;
 begin
+  Left := (Left - FOriginX) * FDensity;
+  Top := (Top - FOriginY) * FDensity;
   FirstX := Max(0, -Left);
   LastX := Min(Source.FWidth div 2, FWidth - Left) - 1;
   LastY := Min(Source.FHeight div 2, FHeight - Top) - 1;
@@ -313,9 +345,13 @@ var
 begin
   if Angle = 0 then
   begin
-    Blit(Source, Round(CX) - Source.FWidth div 2, Round(CY) - Source.FHeight div 2);
+    Blit(Source, Round(CX) - Source.FWidth div (2 * FDensity),
+      Round(CY) - Source.FHeight div (2 * FDensity));
     Exit;
   end;
+  CX := (CX - FOriginX) * FDensity;
+  CY := (CY - FOriginY) * FDensity;
+  Radius := Radius * FDensity;
   SinCos(Angle, S, C);
   R2 := Sqr(Radius);
   for Y := Max(0, Floor(CY - Radius)) to Min(FHeight - 1, Ceil(CY + Radius)) do
@@ -386,7 +422,7 @@ begin
   begin
     OffsetX := X + 0.5 - FWidth / 2;
     Column := AxisSample((Source.FWidth - 1) / 2 + OffsetX * StepX, Source.FWidth);
-    RowCenter := CenterY - 0.5 - (FHeight / 2 + Tilt * OffsetX - 0.5) * StepY;
+    RowCenter := (CenterY - Source.FOriginY) * FDensity - 0.5 - (FHeight / 2 + Tilt * OffsetX - 0.5) * StepY;
     for Y := 0 to FHeight - 1 do
     begin
       Row := AxisSample(RowCenter + Y * StepY, Source.FHeight);
@@ -398,26 +434,112 @@ begin
   end;
 end;
 
-procedure TGaraponSurface.ExportView(var Pixels: TGaraponPixels; CenterX, CenterY, Step: Double);
+type
+  TAreaAxis = record
+    First, Last: Integer;
+    FirstWeight, LastWeight: Double;
+    function Weight(Index: Integer): Double; inline;
+  end;
+
+function TAreaAxis.Weight(Index: Integer): Double;
+begin
+  if Index = First then Exit(FirstWeight);
+  if Index = Last then Exit(LastWeight);
+  Result := 1;
+end;
+
+function AreaAxis(Start, Step: Double; Size: Integer): TAreaAxis;
+var
+  Stop: Double;
+begin
+  Stop := Start + Step;
+  Result.First := EnsureRange(Floor(Start), 0, Size - 1);
+  Result.Last := EnsureRange(Ceil(Stop) - 1, 0, Size - 1);
+  // 画面外の面積は端の画素に加え、斜め背景と同じ端の扱いにする。
+  Result.FirstWeight := Step;
+  Result.LastWeight := 0;
+  if Result.First <> Result.Last then
+  begin
+    Result.FirstWeight := Result.First + 1 - Start;
+    Result.LastWeight := Stop - Result.Last;
+  end;
+end;
+
+procedure TGaraponSurface.ExportView(var Pixels: TGaraponPixels; Width, Height: Integer;
+  CenterX, CenterY, Step: Double);
 var
   Columns: TArray<TSampleAxis>;
+  Areas: TArray<TAreaAxis>;
   Row: TSampleAxis;
-  X, Y, Src, Dst, RowOffset: Integer;
-  Left, Top: Double;
+  RowArea: TAreaAxis;
+  X, Y, Src, Dst, RowOffset, SX, SY: Integer;
+  Left, Top, CenterPixelX, CenterPixelY, StepX, StepY, Area, Weight, R, G, B, A: Double;
   Pixel: TPIXEL_RGBA;
-
 begin
-  SetLength(Pixels, Length(FPixels));
-  SetLength(Columns, FWidth);
-  Left := CenterX - (FWidth - 1) * Step * 0.5 - 0.5;
-  Top := CenterY - (FHeight - 1) * Step * 0.5 - 0.5;
-  for X := 0 to FWidth - 1 do Columns[X] := AxisSample(Left + X * Step, FWidth);
-  Dst := 0;
-  for Y := 0 to FHeight - 1 do
+  CenterPixelX := (CenterX - FOriginX) * FDensity;
+  CenterPixelY := (CenterY - FOriginY) * FDensity;
+  if (Width = FWidth) and (Height = FHeight) and (Step = 1) and
+    (CenterPixelX = FWidth / 2) and (CenterPixelY = FHeight / 2) then
   begin
-    Row := AxisSample(Top + Y * Step, FHeight);
+    ExportPixels(Pixels);
+    Exit;
+  end;
+  SetLength(Pixels, Width * Height);
+  StepX := Step * FWidth / Width;
+  StepY := Step * FHeight / Height;
+  Left := CenterPixelX - (Width - 1) * StepX * 0.5 - 0.5;
+  Top := CenterPixelY - (Height - 1) * StepY * 0.5 - 0.5;
+  Dst := 0;
+  if (StepX > 1) or (StepY > 1) then
+  begin
+    // 縮小時は出力1画素が覆う範囲を面積で平均し、細線と輪郭のちらつきを抑える。
+    SetLength(Areas, Width);
+    Left := Left + (1 - StepX) * 0.5;
+    Top := Top + (1 - StepY) * 0.5;
+    for X := 0 to Width - 1 do Areas[X] := AreaAxis(Left + X * StepX, StepX, FWidth);
+    Area := StepX * StepY;
+    for Y := 0 to Height - 1 do
+    begin
+      RowArea := AreaAxis(Top + Y * StepY, StepY, FHeight);
+      for X := 0 to Width - 1 do
+      begin
+        R := 0;
+        G := 0;
+        B := 0;
+        A := 0;
+        for SY := RowArea.First to RowArea.Last do
+        begin
+          Src := SY * FWidth + Areas[X].First;
+          for SX := Areas[X].First to Areas[X].Last do
+          begin
+            Weight := Areas[X].Weight(SX) * RowArea.Weight(SY);
+            Pixel := FPixels[Src];
+            R := R + Pixel.R * Weight;
+            G := G + Pixel.G * Weight;
+            B := B + Pixel.B * Weight;
+            A := A + Pixel.A * Weight;
+            Inc(Src);
+          end;
+        end;
+        Pixel.R := Round(R / Area);
+        Pixel.G := Round(G / Area);
+        Pixel.B := Round(B / Area);
+        Pixel.A := Round(A / Area);
+        ToStraightAlpha(Pixel);
+        Pixels[Dst] := Pixel;
+        Inc(Dst);
+      end;
+    end;
+    Exit;
+  end;
+
+  SetLength(Columns, Width);
+  for X := 0 to Width - 1 do Columns[X] := AxisSample(Left + X * StepX, FWidth);
+  for Y := 0 to Height - 1 do
+  begin
+    Row := AxisSample(Top + Y * StepY, FHeight);
     RowOffset := Row.Index * FWidth;
-    for X := 0 to FWidth - 1 do
+    for X := 0 to Width - 1 do
     begin
       Src := RowOffset + Columns[X].Index;
       Pixel := Sample(FPixels[Src], FPixels[Src + 1],
